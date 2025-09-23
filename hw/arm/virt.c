@@ -41,6 +41,7 @@
 #include "hw/arm/boot.h"
 #include "hw/arm/primecell.h"
 #include "hw/arm/virt.h"
+#include "hw/acpi/ghes.h"
 #include "hw/block/flash.h"
 #include "hw/vfio/vfio-calxeda-xgmac.h"
 #include "hw/vfio/vfio-amd-xgbe.h"
@@ -1279,6 +1280,16 @@ static void virt_powerdown_req(Notifier *n, void *opaque)
     } else {
         /* use gpio Pin 3 for power button event */
         qemu_set_irq(qdev_get_gpio_in(gpio_key_dev, 0), 1);
+    }
+}
+
+static void virt_generic_error_req(Notifier *n, void *opaque)
+{
+    uint16_t *source_id = opaque;
+
+    /* Currently, only QMP source ID is async */
+    if (*source_id != ACPI_HEST_SRC_ID_QMP) {
+        return;
     }
 }
 
