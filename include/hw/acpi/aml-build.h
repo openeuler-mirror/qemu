@@ -252,6 +252,8 @@ struct CrsRangeSet {
 /* Consumer/Producer */
 #define AML_SERIAL_BUS_FLAG_CONSUME_ONLY        (1 << 1)
 
+#define ACPI_APEI_ERROR_DEVICE   "GEDD"
+
 /**
  * init_aml_allocator:
  *
@@ -382,6 +384,7 @@ Aml *aml_dma(AmlDmaType typ, AmlDmaBusMaster bm, AmlTransferSize sz,
              uint8_t channel);
 Aml *aml_sleep(uint64_t msec);
 Aml *aml_i2c_serial_bus_device(uint16_t address, const char *resource_source);
+Aml *aml_error_device(void);
 Aml *aml_generic_register(AmlRegionSpace rs, uint8_t reg_width,
                           uint8_t reg_offset, AmlAccessType type,
                           uint64_t addr);
