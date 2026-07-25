@@ -736,7 +736,7 @@ static void virtio_gpu_set_scanout_blob(VirtIOGPU *g,
     struct virtio_gpu_simple_resource *res;
     struct virtio_gpu_framebuffer fb = { 0 };
     struct virtio_gpu_set_scanout_blob ss;
-    uint64_t fbend;
+    uint64_t fbend, offset;
 
     VIRTIO_GPU_FILL_CMD(ss);
     virtio_gpu_scanout_blob_bswap(&ss);
@@ -775,18 +775,22 @@ static void virtio_gpu_set_scanout_blob(VirtIOGPU *g,
     fb.width = ss.width;
     fb.height = ss.height;
     fb.stride = ss.strides[0];
-    fb.offset = ss.offsets[0] + ss.r.x * fb.bytes_pp + ss.r.y * fb.stride;
 
-    fbend = fb.offset;
-    fbend += fb.stride * (ss.r.height - 1);
-    fbend += fb.bytes_pp * ss.r.width;
-    if (fbend > res->blob_size) {
+    offset = (uint64_t)ss.offsets[0] + (uint64_t)ss.r.x * fb.bytes_pp +
+             (uint64_t)ss.r.y * fb.stride;
+
+    fbend = offset;
+    fbend += (uint64_t)fb.stride * (ss.r.height - 1);
+    fbend += (uint64_t)fb.bytes_pp * ss.r.width;
+    if (offset > UINT32_MAX || fbend > res->blob_size) {
         qemu_log_mask(LOG_GUEST_ERROR,
-                      "%s: fb end out of range\n",
+                      "%s: invalid fb bounds\n",
                       __func__);
         cmd->error = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
         return;
     }
+
+    fb.offset = offset;
 
     virtio_gpu_do_set_scanout(g, ss.scanout_id,
                               &fb, res, &ss.r, &cmd->error);
