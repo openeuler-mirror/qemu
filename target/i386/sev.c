@@ -1911,9 +1911,6 @@ static int sev_common_kvm_init(ConfidentialGuestSupport *cgs, Error **errp)
                 error_setg(errp, "%s: failed to create encryption context", __func__);
                 return -1;
             }
-            if (klass->kvm_init && klass->kvm_init(cgs, errp)) {
-                return -1;
-            }
         } else {
             /*
              * The CSV2 guest is not resettable after migrated to target machine,
@@ -1923,6 +1920,9 @@ static int sev_common_kvm_init(ConfidentialGuestSupport *cgs, Error **errp)
             if (is_hygon_cpu() && sev_es_enabled()) {
                 csv_kvm_cpu_reset_inhibit = true;
             }
+        }
+        if (klass->kvm_init && klass->kvm_init(cgs, errp)) {
+            return -1;
         }
     } else {
         ret = klass->launch_start(sev_common);
