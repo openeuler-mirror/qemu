@@ -118,6 +118,10 @@ struct Csv3GuestState {
     QemuMutex dma_map_regions_list_mutex;
     gchar *send_packet_hdr;
     size_t send_packet_hdr_len;
+    guchar *send_trans;
+    size_t send_trans_len;
+    guchar *recv_trans;
+    size_t recv_trans_len;
     struct guest_hva_entry *guest_hva_data;
     struct guest_addr_entry *guest_addr_data;
     size_t guest_addr_len;
@@ -144,7 +148,7 @@ int csv3_load_data(uint64_t gpa, uint8_t *ptr, uint64_t len, Error **errp);
 int csv3_shared_region_dma_map(uint64_t start, uint64_t end);
 void csv3_shared_region_dma_unmap(uint64_t start, uint64_t end);
 void csv3_shared_region_release(uint64_t gpa, uint32_t num_pages);
-void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages);
+int csv3_shared_region_get(uint64_t gpa, uint32_t num_pages);
 void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long size,
                                                 unsigned int smr_size);
 void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long size,

@@ -56,9 +56,9 @@ void csv3_shared_region_release(uint64_t gpa, uint32_t num_pages)
 
 }
 
-void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
+int csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
 {
-
+    return 0;
 }
 
 void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long size,

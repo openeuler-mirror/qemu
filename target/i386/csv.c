@@ -72,6 +72,17 @@ struct ConfidentialGuestMemoryEncryptionOps csv3_memory_encryption_ops = {
 
 #define CSV3_OUTGOING_PAGE_NUM \
         (CSV3_OUTGOING_PAGE_WINDOW_SIZE / TARGET_PAGE_SIZE)
+#define CSV3_OUTGOING_ADDR_LEN \
+        (CSV3_OUTGOING_PAGE_NUM * sizeof(struct guest_addr_entry))
+
+/*
+ * The packet header and the migration context are small firmware blobs.
+ * Cap the lengths read from the incoming stream, which is not trusted, so
+ * that a corrupt or malicious stream cannot force an arbitrarily large
+ * allocation.
+ */
+#define CSV3_MAX_PACKET_HDR_LEN     (64 * 1024)
+#define CSV3_MAX_CONTEXT_LEN        (16 * 1024 * 1024)
 
 Csv3GuestState csv3_guest = { 0 };
 
@@ -510,7 +521,13 @@ void csv3_shared_region_release(uint64_t gpa, uint32_t num_pages)
     trace_kvm_csv3_pin_pages_count(qatomic_read(&csv3_pin_pages_count));
 }
 
-void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
+/*
+ * Pin the guest pages starting at @gpa so that they stay resident in the
+ * shared memory pool.  Return 0 on success, or a negative error code.
+ * CSV3 being inactive, or KVM not providing the shared memory manager, is
+ * not an error: there is nothing to pin.
+ */
+int csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
 {
     struct kvm_csv3_handle_memory mem = { 0 };
     uint64_t gpa_start = gpa;
@@ -523,10 +540,10 @@ void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
 
     if (!csv3_enabled() ||
         !(kvm_hygon_coco_ext_inuse & KVM_CAP_HYGON_COCO_EXT_CSV3_SP_MGR))
-        return;
+        return 0;
 
     if (!gpa || !num_pages)
-        return;
+        return 0;
 
     trace_kvm_csv3_shared_region_get(gpa, num_pages);
 
@@ -559,6 +576,8 @@ void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
         memory_region_unref(mrs.mr);
 
         block = qemu_ram_block_from_host(hva, false, &offset);
+        if (block)
+            trace_kvm_csv3_shared_region_get_block(gpa_start, block->idstr);
 
         /* When a CSV3 VM is using KVM_CAP_EXIT_CSV3_SECURE_CALL, we should
          * not attempt to pin memory backed by 1G huge pages in the userspace
@@ -583,11 +602,10 @@ void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
         mem.num_pages = (__u32)(length >> TARGET_PAGE_BITS);
         mem.opcode = (__u32)KVM_CSV3_GET_SHARED_MEMORY;
 
-        /* Return error only when KVM not support this ioctl. */
         ret = csv3_ioctl(KVM_CSV3_HANDLE_MEMORY, &mem, NULL);
         if (ret < 0) {
             error_report("%s: CSV3 pin failed, ret %d", __func__, ret);
-            return;
+            return ret;
         }
 
         if (mem.handled1) {
@@ -600,6 +618,8 @@ void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages)
     }
 
     trace_kvm_csv3_pin_pages_count(qatomic_read(&csv3_pin_pages_count));
+
+    return 0;
 }
 
 void csv3_shared_region_dma_unmap(uint64_t start, uint64_t end)
@@ -894,8 +914,8 @@ csv3_sc_handle_smr_aligned_shared_region(unsigned long gpa, unsigned long size)
  * address_space_csv3_shared_memory so that the shared address space
  * tracks it as shared.
  */
-void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long size,
-                                                unsigned int smr_size)
+static bool csv3_convert_private_to_shared(unsigned long gpa, unsigned long size,
+                                           unsigned int smr_size, bool pin)
 {
     unsigned long head_size, smr_aligned_size, tail_size;
     bool need_lock;
@@ -903,18 +923,18 @@ void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long
     if (!size || !smr_size || (smr_size & (smr_size - 1))) {
         error_report("%s: size or smr_size cannot be 0 or non-power-of-2",
                      __func__);
-        return;
+        return false;
     }
 
     if ((gpa & (TARGET_PAGE_SIZE - 1)) ||
         (size & (TARGET_PAGE_SIZE - 1))) {
         error_report("%s: gpa 0x%lx size 0x%lx are not page aligned",
                      __func__, gpa, size);
-        return;
+        return false;
     }
 
     if (!csv3_gpa_to_ram_offset(__func__, gpa, size, NULL))
-        return;
+        return false;
 
     /*
      * The aliases and the shared bitmap are updated under the BQL.  Take
@@ -955,11 +975,43 @@ end:
     if (need_lock)
         bql_unlock();
 
-    /* Pin the SMR-unaligned unencrypted memory regions after applying
-     * the MemoryRegion overlay.
+    /*
+     * On the source side the aliases are committed as soon as they are
+     * installed, so the pin can be done right away.  During migration they
+     * are still pending in the outer memory region transaction, so the
+     * caller commits them first and pins in a separate pass.
      */
-    csv3_shared_region_get(gpa,
-                    (size + TARGET_PAGE_SIZE - 1) >> TARGET_PAGE_BITS);
+    if (pin &&
+        csv3_shared_region_get(gpa, (size + TARGET_PAGE_SIZE - 1) >>
+                                    TARGET_PAGE_BITS))
+        return false;
+
+    return true;
+}
+
+/*
+ * The hardware has already applied the secure call when QEMU handles the
+ * exit, so a conversion that QEMU cannot mirror must not be silently
+ * dropped: the guest would keep running with a memory topology that
+ * differs from the hardware view, and migration would treat the range as
+ * private.  Stop the guest rather than continue in that state.
+ */
+static void csv3_secure_call_abort(void)
+{
+    error_report("CSV3 secure call cannot be applied consistently, "
+                 "stopping the guest");
+    vm_stop(RUN_STATE_PAUSED);
+}
+
+/*
+ * Handle a guest secure call that converts a [gpa, gpa + size) range
+ * from private to shared, pinning the resulting shared pages.
+ */
+void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long size,
+                                                unsigned int smr_size)
+{
+    if (!csv3_convert_private_to_shared(gpa, size, smr_size, true))
+        csv3_secure_call_abort();
 }
 
 /*
@@ -1037,6 +1089,7 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
     if (!size || !smr_size || (smr_size & (smr_size - 1))) {
         error_report("%s: size or smr_size cannot be 0 or non-power-of-2",
                      __func__);
+        csv3_secure_call_abort();
         return;
     }
 
@@ -1044,11 +1097,14 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
         (size & (TARGET_PAGE_SIZE - 1))) {
         error_report("%s: gpa 0x%lx size 0x%lx are not page aligned",
                      __func__, gpa, size);
+        csv3_secure_call_abort();
         return;
     }
 
-    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, &offset))
+    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, &offset)) {
+        csv3_secure_call_abort();
         return;
+    }
 
     /* Unpin the SMR-unaligned unencrypted memory regions before
      * revoking the MemoryRegion overlay.
@@ -1195,14 +1251,41 @@ err:
     return ret;
 }
 
+/*
+ * Return a transport buffer of at least @len bytes, reusing the one cached
+ * for this migration direction.  The buffer is released by
+ * csv3_send_finish() / csv3_receive_finish().  Use g_try_realloc() so that
+ * a large allocation failure fails the migration instead of aborting.
+ */
+static guchar *
+csv3_trans_buf_get(guchar **buf, size_t *buf_len, size_t len)
+{
+    guchar *new_buf;
+
+    if (*buf_len >= len)
+        return *buf;
+
+    new_buf = g_try_realloc(*buf, len);
+    if (!new_buf) {
+        error_report("CSV3: cannot allocate the %zu-byte transport buffer",
+                     len);
+        return NULL;
+    }
+
+    *buf = new_buf;
+    *buf_len = len;
+
+    return new_buf;
+}
+
 static int
 csv3_send_encrypt_data(Csv3GuestState *s, QEMUFile *f,
                        uint8_t *ptr, uint32_t size, uint64_t *bytes_sent)
 {
     int ret, fw_error = 0;
     guchar *trans;
-    uint32_t guest_addr_entry_num;
-    uint32_t i;
+    size_t guest_addr_entry_num, trans_len;
+    size_t i;
     struct kvm_csv3_send_encrypt_data update = { };
 
     /*
@@ -1220,22 +1303,27 @@ csv3_send_encrypt_data(Csv3GuestState *s, QEMUFile *f,
         s->send_packet_hdr = g_new(gchar, s->send_packet_hdr_len);
     }
 
-    if (!s->guest_addr_len || !s->guest_addr_data) {
-        error_report("%s: invalid host address or size", __func__);
+    if (!s->guest_addr_len || !s->guest_addr_data ||
+        s->guest_addr_len % sizeof(struct guest_addr_entry) ||
+        s->guest_addr_len > CSV3_OUTGOING_ADDR_LEN) {
+        error_report("%s: invalid guest address buffer (len 0x%zx)",
+                     __func__, s->guest_addr_len);
         return 1;
-    } else {
-        guest_addr_entry_num = s->guest_addr_len / sizeof(struct guest_addr_entry);
     }
 
-    /* allocate transport buffer */
-    trans = g_new(guchar, guest_addr_entry_num * TARGET_PAGE_SIZE);
+    guest_addr_entry_num = s->guest_addr_len / sizeof(struct guest_addr_entry);
+    trans_len = guest_addr_entry_num * TARGET_PAGE_SIZE;
+
+    trans = csv3_trans_buf_get(&s->send_trans, &s->send_trans_len, trans_len);
+    if (!trans)
+        return 1;
 
     update.hdr_uaddr = (uintptr_t)s->send_packet_hdr;
     update.hdr_len = s->send_packet_hdr_len;
     update.guest_addr_data = (uintptr_t)s->guest_addr_data;
     update.guest_addr_len = s->guest_addr_len;
     update.trans_uaddr = (uintptr_t)trans;
-    update.trans_len = guest_addr_entry_num * TARGET_PAGE_SIZE;
+    update.trans_len = trans_len;
 
     trace_kvm_csv3_send_encrypt_data(trans, update.trans_len);
 
@@ -1268,7 +1356,6 @@ csv3_send_encrypt_data(Csv3GuestState *s, QEMUFile *f,
 
 err:
     s->guest_addr_len = 0;
-    g_free(trans);
     return ret;
 }
 
@@ -1361,49 +1448,104 @@ csv3_receive_start(QEMUFile *f)
 
 static int csv3_receive_encrypt_data(QEMUFile *f, uint8_t *ptr)
 {
+    Csv3GuestState *s = &csv3_guest;
     int ret = 1, fw_error = 0;
-    uint32_t i, guest_addr_entry_num;
-    gchar *hdr = NULL, *trans = NULL;
-    struct guest_addr_entry *guest_addr_data;
+    size_t i, guest_addr_entry_num, trans_len;
+    gchar *hdr = NULL;
+    guchar *trans = NULL;
+    struct guest_addr_entry *guest_addr_data = NULL;
     struct kvm_csv3_receive_encrypt_data update = {};
     void *hva = NULL;
     MemoryRegion *mr = NULL;
 
     /* get packet header */
     update.hdr_len = qemu_get_be32(f);
+    if (!update.hdr_len || update.hdr_len > CSV3_MAX_PACKET_HDR_LEN) {
+        error_report("%s: invalid packet header length 0x%x",
+                     __func__, update.hdr_len);
+        goto err;
+    }
 
     hdr = g_new(gchar, update.hdr_len);
-    qemu_get_buffer(f, (uint8_t *)hdr, update.hdr_len);
+    if (qemu_get_buffer(f, (uint8_t *)hdr, update.hdr_len) !=
+        update.hdr_len) {
+        error_report("%s: truncated packet header", __func__);
+        goto err;
+    }
     update.hdr_uaddr = (uintptr_t)hdr;
 
     /* get guest addr data */
     update.guest_addr_len = qemu_get_be32(f);
 
+    if (update.guest_addr_len < sizeof(struct guest_addr_entry) ||
+        update.guest_addr_len % sizeof(struct guest_addr_entry) ||
+        update.guest_addr_len > CSV3_OUTGOING_ADDR_LEN) {
+        error_report("%s: invalid guest address length 0x%x",
+                     __func__, update.guest_addr_len);
+        goto err;
+    }
+
     guest_addr_data = (struct guest_addr_entry *)g_new(gchar, update.guest_addr_len);
-    qemu_get_buffer(f, (uint8_t *)guest_addr_data, update.guest_addr_len);
+    if (qemu_get_buffer(f, (uint8_t *)guest_addr_data,
+                        update.guest_addr_len) != update.guest_addr_len) {
+        error_report("%s: truncated guest address list", __func__);
+        goto err;
+    }
     update.guest_addr_data = (uintptr_t)guest_addr_data;
+
+    guest_addr_entry_num = update.guest_addr_len / sizeof(struct guest_addr_entry);
+    trans_len = guest_addr_entry_num * TARGET_PAGE_SIZE;
 
     /* get transport buffer */
     update.trans_len = qemu_get_be32(f);
+    if (update.trans_len != trans_len) {
+        error_report("%s: transport length 0x%x, expected 0x%zx",
+                     __func__, update.trans_len, trans_len);
+        goto err;
+    }
 
-    trans = g_new(gchar, update.trans_len);
+    trans = csv3_trans_buf_get(&s->recv_trans, &s->recv_trans_len, trans_len);
+    if (!trans)
+        goto err;
+
     update.trans_uaddr = (uintptr_t)trans;
-    qemu_get_buffer(f, (uint8_t *)update.trans_uaddr, update.trans_len);
+    if (qemu_get_buffer(f, (uint8_t *)update.trans_uaddr,
+                        update.trans_len) != update.trans_len) {
+        error_report("%s: truncated transport buffer", __func__);
+        goto err;
+    }
 
     /* update share memory. */
-    guest_addr_entry_num = update.guest_addr_len / sizeof(struct guest_addr_entry);
     for (i = 0; i < guest_addr_entry_num; i++) {
-        if (guest_addr_data[i].share) {
-            hva = gpa2hva(&mr,
-                          ((uint64_t)guest_addr_data[i].gfn << TARGET_PAGE_BITS),
-                          TARGET_PAGE_SIZE,
-                          NULL);
-            if (hva)
-                memcpy(hva, trans + i * TARGET_PAGE_SIZE, TARGET_PAGE_SIZE);
+        uint64_t gfn;
 
-            /* Must be set zero as firmware defaults to using all-zero shared pages for HMAC. */
-            memset(trans + i * TARGET_PAGE_SIZE, 0x00, TARGET_PAGE_SIZE);
+        if (!guest_addr_data[i].share)
+            continue;
+
+        gfn = guest_addr_data[i].gfn;
+
+        /*
+         * The shared bit is produced by the source's firmware, but the
+         * incoming stream is still untrusted: only pages covered by the
+         * shared regions list received before RAM may be written, so a
+         * corrupt stream cannot overwrite private guest memory.
+         */
+        if (sev_is_gfn_in_unshared_region(gfn)) {
+            error_report("%s: shared page gfn 0x%" PRIx64
+                         " is not in a shared region", __func__, gfn);
+            goto err;
         }
+
+        hva = gpa2hva(&mr, gfn << TARGET_PAGE_BITS, TARGET_PAGE_SIZE, NULL);
+        if (!hva) {
+            error_report("%s: cannot resolve shared page gfn 0x%" PRIx64,
+                         __func__, gfn);
+            goto err;
+        }
+        memcpy(hva, trans + i * TARGET_PAGE_SIZE, TARGET_PAGE_SIZE);
+
+        /* Must be set zero as firmware defaults to using all-zero shared pages for HMAC. */
+        memset(trans + i * TARGET_PAGE_SIZE, 0x00, TARGET_PAGE_SIZE);
     }
 
     trace_kvm_csv3_receive_encrypt_data(trans, update.trans_len, hdr, update.hdr_len);
@@ -1418,7 +1560,6 @@ static int csv3_receive_encrypt_data(QEMUFile *f, uint8_t *ptr)
     }
 
 err:
-    g_free(trans);
     g_free(guest_addr_data);
     g_free(hdr);
     return ret;
@@ -1528,17 +1669,35 @@ csv3_receive_encrypt_context(Csv3GuestState *s, QEMUFile *f)
 
     /* get packet header */
     update.hdr_len = qemu_get_be32(f);
+    if (!update.hdr_len || update.hdr_len > CSV3_MAX_PACKET_HDR_LEN) {
+        error_report("%s: invalid packet header length 0x%x",
+                     __func__, update.hdr_len);
+        goto err;
+    }
 
     hdr = g_new(gchar, update.hdr_len);
-    qemu_get_buffer(f, (uint8_t *)hdr, update.hdr_len);
+    if (qemu_get_buffer(f, (uint8_t *)hdr, update.hdr_len) !=
+        update.hdr_len) {
+        error_report("%s: truncated packet header", __func__);
+        goto err;
+    }
     update.hdr_uaddr = (uintptr_t)hdr;
 
     /* get transport buffer */
     update.trans_len = qemu_get_be32(f);
+    if (!update.trans_len || update.trans_len > CSV3_MAX_CONTEXT_LEN) {
+        error_report("%s: invalid context length 0x%x",
+                     __func__, update.trans_len);
+        goto err;
+    }
 
     trans = g_new(gchar, update.trans_len);
     update.trans_uaddr = (uintptr_t)trans;
-    qemu_get_buffer(f, (uint8_t *)update.trans_uaddr, update.trans_len);
+    if (qemu_get_buffer(f, (uint8_t *)update.trans_uaddr,
+                        update.trans_len) != update.trans_len) {
+        error_report("%s: truncated migration context", __func__);
+        goto err;
+    }
 
     trace_kvm_csv3_receive_encrypt_context(trans, update.trans_len, hdr, update.hdr_len);
 
@@ -1594,10 +1753,17 @@ void csv3_send_finish(void)
 
     csv3_guest.guest_hva_data = 0;
     csv3_guest.guest_addr_data = 0;
+
+    g_free(csv3_guest.send_trans);
+    csv3_guest.send_trans = NULL;
+    csv3_guest.send_trans_len = 0;
 }
 
 void csv3_receive_finish(void)
 {
+    g_free(csv3_guest.recv_trans);
+    csv3_guest.recv_trans = NULL;
+    csv3_guest.recv_trans_len = 0;
 }
 
 /*
@@ -1679,9 +1845,39 @@ csv3_shared_regions_handler(unsigned long gpa, unsigned long size,
      * buffer, for example -- and every one of them has to be re-established
      * on the incoming side.  The alias name is derived from the GPA, so one
      * call per region does not conflict.
+     *
+     * Only install the aliases here: they are still pending in the outer
+     * memory region transaction opened by qemu_loadvm_state_main().  The
+     * pages are pinned after that transaction is committed, see
+     * csv3_shared_regions_pin_handler().
      */
-    csv3_secure_call_convert_private_to_shared(gpa, size, csv3_smr_size);
+    if (!csv3_convert_private_to_shared(gpa, size, csv3_smr_size, false))
+        return -1;
+
     return 0;
+}
+
+static int
+csv3_shared_regions_pin_handler(unsigned long gpa, unsigned long size,
+                                long *param)
+{
+    (void)param;
+
+    /* MMIO ranges in the list have no shared backing; skip them. */
+    if (is_gpa_mmio(gpa, size))
+        return 0;
+
+    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, NULL))
+        return -1;
+
+    /*
+     * The aliases are committed now, so memory_region_find() and the KVM
+     * memslots resolve [gpa, gpa + size) to csv3_shared_memfd instead of
+     * pc.ram.  The GPAs stored in the list are page aligned.  Report a
+     * pin failure so that the incoming migration fails instead of
+     * completing with shared pages that were never pinned.
+     */
+    return csv3_shared_region_get(gpa, size >> TARGET_PAGE_BITS);
 }
 
 int csv3_load_shared_memory_region(void)
@@ -1711,7 +1907,31 @@ int csv3_load_shared_memory_region(void)
     param = 0;
     ret = sev_shared_regions_list_traversal(csv3_shared_regions_handler, &param);
 
-    return ret;
+    /*
+     * qemu_loadvm_state_main() wraps the whole incoming load into a single
+     * memory region transaction (see the memory region batching in
+     * migration/savevm.c), so the aliases installed above stay pending until
+     * that outer transaction is committed.  The page restore loop in
+     * csv3_receive_encrypt_data() runs long before that and copies every
+     * shared page to its guest address with gpa2hva(), which would resolve
+     * through the stale private topology.  Force the aliases visible now;
+     * memory_region_commit() only flushes the pending updates and leaves the
+     * outer transaction open.
+     */
+    memory_region_commit();
+
+    if (ret)
+        return ret;
+
+    /*
+     * Pin in a second pass: while the aliases were being installed the GPAs
+     * still resolved through the stale pc.ram topology, so pinning there
+     * would have pinned the wrong pages.  memory_region_commit() has made
+     * the csv3_shared_memfd aliases visible, so the shares now match the
+     * memory the migration stream is about to write into.
+     */
+    return sev_shared_regions_list_traversal(csv3_shared_regions_pin_handler,
+                                             &param);
 }
 
 int csv3_load_incoming_shared_regions_list(QEMUFile *f)
