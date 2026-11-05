@@ -33,6 +33,11 @@
 #include "hw/acpi/generic_event_device.h"
 #include "audio/audio.h"
 
+GlobalProperty hw_compat_9_1[] = {
+    { TYPE_ACPI_GED, "x-has-hest-addr", "false" },
+};
+const size_t hw_compat_9_1_len = G_N_ELEMENTS(hw_compat_9_1);
+
 GlobalProperty hw_compat_8_2[] = {};
 GlobalProperty hw_compat_9_0[] = {
     { "virtio-mmio", VIRTIO_QUEUE_SIZE_OVERRIDE, "1024" },
@@ -47,7 +52,6 @@ GlobalProperty hw_compat_8_1[] = {
     { "vfio-pci-nohotplug", "x-ramfb-migrate", "off" },
     { "igb", "x-pcie-flr-init", "off" },
     { "virtio-balloon-device", "memop", "off" },
-    { TYPE_ACPI_GED, "x-has-hest-addr", "false" },
 };
 const size_t hw_compat_8_1_len = G_N_ELEMENTS(hw_compat_8_1);
 

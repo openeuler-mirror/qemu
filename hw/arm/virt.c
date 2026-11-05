@@ -1288,8 +1288,9 @@ static void virt_generic_error_req(Notifier *n, void *opaque)
 {
     uint16_t *source_id = opaque;
 
-    /* Currently, only QMP source ID is async */
-    if (*source_id != ACPI_HEST_SRC_ID_QMP) {
+    /* source ACPI_HEST_SRC_ID_SYNC is not notified here */
+    if (*source_id != ACPI_HEST_SRC_ID_QMP &&
+        *source_id != ACPI_HEST_SRC_ID_GPIO) {
         return;
     }
 
@@ -4868,6 +4869,7 @@ type_init(machvirt_machine_init);
 
 static void virt_machine_9_1_options(MachineClass *mc)
 {
+    compat_props_add(mc->compat_props, hw_compat_9_1, hw_compat_9_1_len);
 }
 DEFINE_VIRT_MACHINE_AS_LATEST(9, 1)
 

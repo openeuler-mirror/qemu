@@ -110,6 +110,18 @@ Design Details
     interrupt (in case of arm/virt machine it's Synchronous External Abort) as a
     notification which is necessary for notifying the guest.
 
+    The HEST table of recent machine types contains, besides the synchronous
+    source (ARMv8 SEA notification), GPIO notified error sources used for
+    asynchronous errors: errors injected via QMP (ACPI_HEST_SRC_ID_QMP) and
+    asynchronous hardware errors (ACPI_HEST_SRC_ID_GPIO), e.g. SIGBUS/
+    BUS_MCEERR_AO raised by the host kernel while no vCPU consumes the page.
+    For those, QEMU has no vCPU context to synchronize, so it does not inject
+    any exception: it records the CPER into the GPIO notified error source's
+    Error Status Block and rings the Generic Event Device error event. The
+    guest's GED _EVT method issues Notify(PNP0C33, 0x80) on the APEI error
+    device, waking the guest APEI machinery, which parses the CPER and takes
+    appropriate action (e.g. offline the poisoned page).
+
 (10) This notification (in virtual hardware) will be handled by the guest
      kernel, on receiving notification, guest APEI driver could read the CPER error
      and take appropriate action.

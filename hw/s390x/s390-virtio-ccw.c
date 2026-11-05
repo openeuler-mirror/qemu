@@ -875,6 +875,7 @@ static void ccw_machine_9_1_instance_options(MachineState *machine)
 
 static void ccw_machine_9_1_class_options(MachineClass *mc)
 {
+    compat_props_add(mc->compat_props, hw_compat_9_1, hw_compat_9_1_len);
 }
 DEFINE_CCW_MACHINE(9_1, "9.1", true);
 
