@@ -516,10 +516,30 @@ NotifierList acpi_generic_error_notifiers =
 void ghes_record_cper_errors(AcpiGhesState *ags, const void *cper, size_t len,
                              uint16_t source_id, Error **errp)
 {
+    ERRP_GUARD();
     uint64_t cper_addr = 0, read_ack_register_addr = 0, read_ack_register;
+    uint32_t data_length;
 
     if (len > ACPI_GHES_MAX_RAW_DATA_LENGTH) {
         error_setg(errp, "GHES CPER record is too big: %zd", len);
+        return;
+    }
+
+    if (len < ACPI_GHES_GESB_SIZE) {
+        error_setg(errp, "GHES CPER record is too small: %zd", len);
+        return;
+    }
+
+    /*
+     * The Generic Error Data Entries announced by the Generic Error
+     * Status Block header (data_length at offset 12, ACPI 6.2 Table
+     * 18-380) must fit inside the record.
+     */
+    data_length = ldl_le_p((const uint8_t *)cper + 12);
+    if (data_length > len - ACPI_GHES_GESB_SIZE) {
+        error_setg(errp,
+                   "GHES CPER record data length %u exceeds record size %zd",
+                   data_length, len);
         return;
     }
 
@@ -529,6 +549,14 @@ void ghes_record_cper_errors(AcpiGhesState *ags, const void *cper, size_t len,
     } else {
         get_ghes_source_offsets(source_id, le64_to_cpu(ags->hest_addr_le),
                                 &cper_addr, &read_ack_register_addr, errp);
+        if (*errp) {
+            return;
+        }
+    }
+
+    if (!cper_addr) {
+        error_setg(errp, "can not find Generic Error Status Block");
+        return;
     }
 
     cpu_physical_memory_read(read_ack_register_addr,

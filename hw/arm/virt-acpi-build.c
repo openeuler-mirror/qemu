@@ -2009,7 +2009,7 @@ void virt_acpi_build(VirtMachineState *vms, AcpiBuildTables *tables)
 
         acpi_ged_state = ACPI_GED(vms->acpi_dev);
         ags = &acpi_ged_state->ghes_state;
-        if (ags) {
+        if (vms->acpi_dev) {
             acpi_add_table(table_offsets, tables_blob);
 
             if (!ags->use_hest_addr) {
