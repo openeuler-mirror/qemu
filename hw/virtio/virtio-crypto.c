@@ -1111,6 +1111,8 @@ static void virtio_crypto_device_unrealize(DeviceState *dev)
     int i, max_queues;
 
     max_queues = vcrypto->multiqueue ? vcrypto->max_queues : 1;
+    cryptodev_backend_drain_requests(vcrypto->cryptodev);
+
     for (i = 0; i < max_queues; i++) {
         virtio_delete_queue(vcrypto->vqs[i].dataq);
         q = &vcrypto->vqs[i];
