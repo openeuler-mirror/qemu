@@ -1384,14 +1384,11 @@ static int vhost_virtqueue_start(struct vhost_dev *dev,
 fail_vector:
 fail_kick:
 fail_alloc:
-    vhost_memory_unmap(dev, vq->used, virtio_queue_get_used_size(vdev, idx),
-                       0, 0);
+    vhost_memory_unmap(dev, vq->used, vq->used_size, 0, 0);
 fail_alloc_used:
-    vhost_memory_unmap(dev, vq->avail, virtio_queue_get_avail_size(vdev, idx),
-                       0, 0);
+    vhost_memory_unmap(dev, vq->avail, vq->avail_size, 0, 0);
 fail_alloc_avail:
-    vhost_memory_unmap(dev, vq->desc, virtio_queue_get_desc_size(vdev, idx),
-                       0, 0);
+    vhost_memory_unmap(dev, vq->desc, vq->desc_size, 0, 0);
 fail_alloc_desc:
     return r;
 }
@@ -1434,12 +1431,9 @@ static void vhost_virtqueue_stop(struct vhost_dev *dev,
                                                 vhost_vq_index);
     }
 
-    vhost_memory_unmap(dev, vq->used, virtio_queue_get_used_size(vdev, idx),
-                       1, virtio_queue_get_used_size(vdev, idx));
-    vhost_memory_unmap(dev, vq->avail, virtio_queue_get_avail_size(vdev, idx),
-                       0, virtio_queue_get_avail_size(vdev, idx));
-    vhost_memory_unmap(dev, vq->desc, virtio_queue_get_desc_size(vdev, idx),
-                       0, virtio_queue_get_desc_size(vdev, idx));
+    vhost_memory_unmap(dev, vq->used, vq->used_size, 1, vq->used_size);
+    vhost_memory_unmap(dev, vq->avail, vq->avail_size, 0, vq->avail_size);
+    vhost_memory_unmap(dev, vq->desc, vq->desc_size, 0, vq->desc_size);
 }
 
 static int vhost_virtqueue_set_busyloop_timeout(struct vhost_dev *dev,
