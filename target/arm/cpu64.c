@@ -691,6 +691,18 @@ static void arm_cpu_set_num_pmu_ctrs(Object *obj, Visitor *v, const char *name,
     cpu->num_pmu_ctrs = val;
 }
 
+static bool cpu_arm_get_vnmi(Object *obj, Error **errp)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+    return FIELD_EX64_IDREG(&cpu->isar, ID_AA64PFR1, NMI) != 0;
+}
+
+static void cpu_arm_set_vnmi(Object *obj, bool value, Error **errp)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+    FIELD_DP64_IDREG(&cpu->isar, ID_AA64PFR1, NMI, value);
+}
+
 static void aarch64_add_kvm_writable_properties(Object *obj)
 {
     ARMCPU *cpu = ARM_CPU(obj);
@@ -704,6 +716,9 @@ static void aarch64_add_kvm_writable_properties(Object *obj)
     object_property_add(obj, "num-pmu-counters", "uint8",
                         arm_cpu_get_num_pmu_ctrs, arm_cpu_set_num_pmu_ctrs,
                         NULL, NULL);
+
+    object_property_add_bool(obj, "vnmi", cpu_arm_get_vnmi,
+                             cpu_arm_set_vnmi);
 }
 #endif /* CONFIG_KVM */
 
