@@ -52,6 +52,10 @@ UBBus *ub_register_root_bus(DeviceState *parent, const char *name,
                             MemoryRegion *io_mmio);
 void ub_unregister_root_bus(UBBus *bus);
 UBDevice *ub_find_device_by_eid(UBBus *bus, uint32_t eid);
+#ifdef CONFIG_CCA_UB
+UBDevice *ub_find_device_by_guest_eid(UBBus *bus, uint32_t eid);
+UBDevice *ub_find_device_by_guest_eid_global(uint32_t eid);
+#endif
 static inline UBBus *ub_get_bus(const UBDevice *dev)
 {
     return UB_BUS(qdev_get_parent_bus(DEVICE(dev)));

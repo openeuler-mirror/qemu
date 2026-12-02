@@ -31,7 +31,7 @@
 #define TYPE_VFIO_UB "vfio-ub"
 OBJECT_DECLARE_SIMPLE_TYPE(VFIOUBDevice, VFIO_UB)
 #define VFIO_UB_SAFE(UBDevice) \
- ((UBDevice)->host_dev ? VFIO_UB(UBDevice) : NULL)
+    ((UBDevice) != NULL && (UBDevice)->host_dev ? VFIO_UB(UBDevice) : NULL)
 
 typedef struct VFIOERS {
     VFIORegion region;
@@ -73,4 +73,7 @@ struct VFIOUBDevice {
 
     UBHostDeviceAddress host;
 };
+
+bool get_vfio_ub_dev_eid(uint16_t guest_eid, uint16_t *phys_eid);
+bool get_vfio_ub_dev_eid_wide(uint64_t guest_eid, uint64_t *phys_eid);
 #endif /* HW_VFIO_VFIO_UB_H */

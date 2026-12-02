@@ -1840,7 +1840,11 @@ static void create_ub(VirtMachineState *vms)
                              vms->memmap[VIRT_UB_IDEV_ERS].size);
     memory_region_add_subregion(get_system_memory(),
                                 vms->memmap[VIRT_UB_IDEV_ERS].base, mmio_alias);
+#ifdef CONFIG_CCA_UB
+    if (vms->ummu && !kvm_arm_rme_vm_type(MACHINE(vms))) {
+#else
     if (vms->ummu) {
+#endif
         ummu = qdev_new(TYPE_UB_UMMU);
         ubc_state = BUS_CONTROLLER(ubc);
         object_property_set_link(OBJECT(ummu), "primary-bus", OBJECT(ubc_state->bus), &error_abort);

@@ -203,6 +203,12 @@ struct kvm_arm_copy_mte_tags {
 	__u64 reserved[2];
 };
 
+struct kvm_arm_vummu_init {
+    __u64 ipa_base;
+    __u64 ipa_size;
+    __u64 flags;
+};
+
 /*
  * Counter/Timer offset structure. Describe the virtual/physical offset.
  * To be used with KVM_ARM_SET_COUNTER_OFFSET.
@@ -446,12 +452,14 @@ enum {
 #define KVM_CAP_ARM_RME_ACTIVATE_REALM		4
 #define KVM_CAP_ARM_RME_MAP_RAM_HISI_CCA	5
 #define KVM_CAP_ARM_RME_PTE_IOVA_TO_IPA		6
+#define KVM_CAP_ARM_RME_UB_IOVA_TO_IPA		7
 
 /* List of configuration items accepted for KVM_CAP_ARM_RME_CONFIG_REALM */
 #define ARM_RME_CONFIG_RPV			0
 #define ARM_RME_CONFIG_HASH_ALGO		1
 #define ARM_RME_CONFIG_HISI_CCA		2
 #define ARM_RME_CONFIG_VSMMU_IRQS	3
+#define ARM_RME_CONFIG_UMMU_IRQS	4
 
 #define ARM_RME_CONFIG_MEASUREMENT_ALGO_SHA256		0
 #define ARM_RME_CONFIG_MEASUREMENT_ALGO_SHA512		1
@@ -481,6 +489,11 @@ struct arm_rme_config {
             __u32 event_spi;
             __u32 gerror_spi;
         } vsmmu_irqs;
+
+        struct {
+            __u32 event_spi;
+            __u32 gerror_spi;
+        } ummu_irqs;
 
 		/* Fix the size of the union */
 		__u8	reserved[256];
@@ -733,6 +746,14 @@ struct kvm_dev_virtcca_mig_attr {
 #define VIRTCCA_MIG_BUF_LIST_PAGES_MAX		512
 	__u32 buf_list_pages;
 	__u32 max_migs;
+};
+
+struct arm_rme_ub_iova_to_ipa {
+    __u64 eid;
+    __u64 iova;
+    __u64 ipa;
+    __u64 tid;
+    __u64 reserved;
 };
 
 #define VIRTCCA_MIG_STREAM_MBMD_MAP_OFFSET		0

@@ -1369,6 +1369,11 @@ int kvm_arch_handle_exit(CPUState *cs, struct kvm_run *run)
     case KVM_EXIT_ARM_RME_DEV:
         ret = kvm_arm_handle_rme_dev(cs, run);
         break;
+#ifdef CONFIG_CCA_UB
+    case KVM_EXIT_ARM_UB_DEV:
+        ret = kvm_arm_handle_ub_dev(cs, run);
+        break;
+#endif
     default:
         qemu_log_mask(LOG_UNIMP, "%s: un-handled exit reason %d\n",
                       __func__, run->exit_reason);
@@ -1450,6 +1455,12 @@ int kvm_arch_fixup_usi_route(struct kvm_irq_routing_entry *route,
     hwaddr xlat, len, doorbell_gpa;
     MemoryRegionSection mrs;
     MemoryRegion *mr;
+
+#ifdef CONFIG_CCA_UB
+    if (kvm_arm_rme_enabled()) {
+        return rme_fixup_usi_route(route, address, dev);
+    }
+#endif
 
     if (as == &address_space_memory) {
         return 0;

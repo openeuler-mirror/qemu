@@ -801,14 +801,23 @@ void acpi_dsdt_add_ub(Aml *scope)
 
     aml_append(dev_ubc, aml_name_decl("_HID", aml_string("HISI0541")));
     aml_append(dev_ubc, aml_name_decl("_UID", aml_int(0)));
+#ifdef CONFIG_CCA_UB
+    aml_append(dev_ubc, aml_name_decl("_CCA", aml_int(1)));
+#endif
     aml_append(scope, dev_ubc);
 
     aml_append(dev_ummu, aml_name_decl("_HID", aml_string("HISI0551")));
     aml_append(dev_ummu, aml_name_decl("_UID", aml_int(0)));
+#ifdef CONFIG_CCA_UB
+    aml_append(dev_ummu, aml_name_decl("_CCA", aml_int(1)));
+#endif
     aml_append(scope, dev_ummu);
 
     aml_append(dev_pmu, aml_name_decl("_HID", aml_string("HISI0571")));
     aml_append(dev_pmu, aml_name_decl("_UID", aml_int(0)));
+#ifdef CONFIG_CCA_UB
+    aml_append(dev_pmu, aml_name_decl("_CCA", aml_int(1)));
+#endif
     aml_append(scope, dev_pmu);
 }
 

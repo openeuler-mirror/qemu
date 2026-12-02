@@ -57,6 +57,8 @@ meson_options_help() {
   printf "%s\n" '  --disable-ub             disable unify bus'
   printf "%s\n" '  --enable-ubmem-vmmu      enable UBMEM VMMU device'
   printf "%s\n" '  --disable-ubmem-vmmu     disable UBMEM VMMU device'
+  printf "%s\n" '  --enable-cca-ub          CCA UB device support [disabled]'
+  printf "%s\n" '  --disable-cca-ub         CCA UB device support [disabled]'
   printf "%s\n" '  --enable-urma-migration  enable urma migration'
   printf "%s\n" '  --disable-urma-migration disable urma migration'
   printf "%s\n" '  --enable-ham-migration   enable ham migration'
@@ -199,6 +201,7 @@ meson_options_help() {
   printf "%s\n" '  tpm             TPM support'
   printf "%s\n" '  u2f             U2F emulation support'
   printf "%s\n" '  ub              unify bus support'
+  printf "%s\n" '  cca-ub          CCA UB device support'
   printf "%s\n" '  ham-migration   live migration via memory semantics'
   printf "%s\n" '  urma-migration  live migration via urma protocol support'
   printf "%s\n" '  usb-redir       libusbredir support'
@@ -531,6 +534,8 @@ _meson_option_parse() {
     --disable-ub) printf "%s" -Dub=disabled ;;
     --enable-ubmem-vmmu) printf "%s" -Dubmem_vmmu=enabled ;;
     --disable-ubmem-vmmu) printf "%s" -Dubmem_vmmu=disabled ;;
+    --enable-cca-ub) printf "%s" -Dcca_ub=enabled ;;
+    --disable-cca-ub) printf "%s" -Dcca_ub=disabled ;;
     --enable-ham-migration) printf "%s" -Dham_migration=enabled ;;
     --disable-ham-migration) printf "%s" -Dham_migration=disabled ;;
     --enable-urma-migration) printf "%s" -Durma_migration=enabled ;;

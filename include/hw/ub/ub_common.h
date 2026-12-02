@@ -419,6 +419,9 @@ int fill_rq_cq(BusControllerState *s, void *rsp, uint32_t rsp_size, HiMsgCqe *cq
 /* get eid from sysfs, not found will return UINT32_MAX */
 uint32_t sysfs_get_dev_number_by_guid(UbGuid *guid);
 uint32_t sysfs_get_ub_device_bus_instance_eid(char *sysfsdev);
+#ifdef CONFIG_CCA_UB
+uint32_t sysfs_get_ub_device_eid(char *sysfsdev);
+#endif
 uint32_t sysfs_get_bus_instance_type_by_eid(uint32_t eid);
 uint32_t sysfs_get_bus_instance_eid_by_guid(UbGuid *guid);
 uint32_t sysfs_get_ub_feature(void);

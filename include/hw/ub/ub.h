@@ -282,6 +282,9 @@ uint32_t ub_interrupt_id(UBDevice *udev);
 void ub_setup_iommu(UBBus *bus, const UBIOMMUOps *ops, void *opaque);
 uint32_t ub_dev_get_token_id(UBDevice *udev);
 uint32_t ub_dev_get_ueid(UBDevice *udev);
+#ifdef CONFIG_CCA_UB
+uint32_t ub_dev_get_guest_eid(UBDevice *udev);
+#endif
 enum UbDeviceType ub_dev_get_type(UBDevice *udev);
 int ub_dev_dump_config(const char *id, uint64_t offset, uint64_t len,
                        char *buff, int buff_size);

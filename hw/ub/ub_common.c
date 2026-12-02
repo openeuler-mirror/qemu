@@ -289,6 +289,37 @@ uint32_t sysfs_get_dev_number_by_guid(UbGuid *guid)
     return id;
 }
 
+#ifdef CONFIG_CCA_UB
+uint32_t sysfs_get_ub_device_eid(char *sysfsdev)
+{
+    char eid_buf[MAX_BUF_LENGTH] = {0};
+    uint32_t eid = UINT32_MAX;
+    char *path = NULL;
+    FILE *f = NULL;
+
+    if (!sysfsdev) {
+        return eid;
+    }
+
+    path = g_strdup_printf("%s/eid", sysfsdev);
+    f = fopen(path, "r");
+    if (!f) {
+        g_free(path);
+        return eid;
+    }
+
+    if (fgets(eid_buf, MAX_BUF_LENGTH, f) != NULL) {
+        if (sscanf(eid_buf, "%u", &eid) != 1) {
+            eid = UINT32_MAX;
+        }
+    }
+
+    fclose(f);
+    g_free(path);
+    return eid;
+}
+#endif
+
 uint32_t sysfs_get_ub_device_bus_instance_eid(char *sysfsdev)
 {
     FILE *f = NULL;

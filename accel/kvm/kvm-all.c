@@ -1396,6 +1396,20 @@ int kvm_set_memory_attributes_shared(hwaddr start, uint64_t size)
     return kvm_set_memory_attributes(start, size, 0);
 }
 
+#ifdef CONFIG_CCA_UB
+static bool kvm_arm_rme_ram_add(MemoryRegion *mr, bool *add)
+{
+    if (!memory_region_is_ram(mr) || !(mr->readonly || mr->rom_device)) {
+        return false;
+    }
+    if (!mr->romd_mode) {
+        *add = false;
+        return false;
+    }
+    return true;
+}
+#endif
+
 /* Called with KVMMemoryListener.slots_lock held */
 static void kvm_set_phys_mem(KVMMemoryListener *kml,
                              MemoryRegionSection *section, bool add)
@@ -1417,6 +1431,11 @@ static void kvm_set_phys_mem(KVMMemoryListener *kml,
             add = false;
         }
     }
+#ifdef CONFIG_CCA_UB
+    if (kvm_arm_rme_enabled() && kvm_arm_rme_ram_add(mr, &add)) {
+        return;
+    }
+#endif
 
     size = kvm_align_section(section, &start_addr);
     if (!size) {

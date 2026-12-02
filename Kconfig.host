@@ -57,6 +57,10 @@ config HV_BALLOON_POSSIBLE
 config UB
     bool
 
+config CCA_UB
+    bool
+    depends on UB
+
 config UBMEM_VMMU
     bool
 

@@ -185,6 +185,7 @@ struct kvm_xen_exit {
 #define KVM_EXIT_MEMORY_FAULT     39
 
 #define KVM_EXIT_ARM_RME_DEV      50
+#define KVM_EXIT_ARM_UB_DEV       51
 
 #define KVM_EXIT_CSV3_SECURE_CALL 200
 
@@ -459,6 +460,16 @@ struct kvm_run {
 				} enc_dec_info;
 			};
 		} secure_call;
+		struct {
+			__u64 entity_eid_lo;
+			__u64 entity_eid_hi;
+			__u64 bi_eid_lo;
+			__u64 bi_eid_hi;
+			__u64 phys_eid_lo;
+			__u64 phys_eid_hi;
+			__u8 is_realm;
+			__u8 vfio_dev;
+		} ub_dev;
 		/* Fix the size of the union. */
 		char padding[256];
 	};
@@ -1375,6 +1386,7 @@ struct kvm_master_dev_info
 /* Available with KVM_CAP_COUNTER_OFFSET */
 #define KVM_ARM_SET_COUNTER_OFFSET _IOW(KVMIO,  0xb5, struct kvm_arm_counter_offset)
 #define KVM_ARM_GET_REG_WRITABLE_MASKS _IOR(KVMIO,  0xb6, struct reg_mask_range)
+#define KVM_ARM_VUMMU_INIT _IOW(KVMIO, 0xb9, struct kvm_arm_vummu_init)
 
 /* ioctl for vm fd */
 #define KVM_CREATE_DEVICE	  _IOWR(KVMIO,  0xe0, struct kvm_create_device)

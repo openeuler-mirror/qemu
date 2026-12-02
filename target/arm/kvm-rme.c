@@ -25,9 +25,17 @@
 #include "sysemu/kvm.h"
 #include "sysemu/runstate.h"
 #include "hw/vfio/pci.h"
+#ifdef CONFIG_CCA_UB
+#include "hw/ub/hisi/ubc.h"
+#include "hw/ub/ub.h"
+#include "hw/vfio/ub.h"
+#endif
 
 #define TYPE_RME_GUEST "rme-guest"
 OBJECT_DECLARE_SIMPLE_TYPE(RmeGuest, RME_GUEST)
+
+#define UB_EID_MARKER          0x8000
+#define UB_EID_MASK            0x7fff
 
 #define RME_PAGE_SIZE qemu_real_host_page_size()
 
@@ -437,6 +445,19 @@ static int rme_configure_one(RmeGuest *guest, uint32_t cfg, Error **errp)
         cfg_str = "vsmmu irqs";
         break;
     }
+#ifdef CONFIG_CCA_UB
+    case ARM_RME_CONFIG_UMMU_IRQS: {
+        VirtMachineState *vms = VIRT_MACHINE(qdev_get_machine());
+
+        if (!vms->ummu) {
+            return 0;
+        }
+        args.ummu_irqs.event_spi = vms->irqmap[VIRT_SMMU] + NUM_SMMU_IRQS;
+        args.ummu_irqs.gerror_spi = vms->irqmap[VIRT_SMMU] + NUM_SMMU_IRQS + 1;
+        cfg_str = "ummu irqs";
+        break;
+    }
+#endif
     default:
         g_assert_not_reached();
     }
@@ -458,6 +479,9 @@ static int rme_configure(Error **errp)
         ARM_RME_CONFIG_HASH_ALGO,
         ARM_RME_CONFIG_HISI_CCA,
         ARM_RME_CONFIG_VSMMU_IRQS,
+#ifdef CONFIG_CCA_UB
+        ARM_RME_CONFIG_UMMU_IRQS,
+#endif
     };
 
     for (option = 0; option < ARRAY_SIZE(config_options); option++) {
@@ -611,6 +635,42 @@ static void rme_map_ram(hwaddr base, size_t size, GSList *ram_regions)
     }
 }
 
+#ifdef CONFIG_CCA_UB
+static int rme_init_vummu(Error **errp)
+{
+    VirtMachineState *vms = VIRT_MACHINE(qdev_get_machine());
+    struct kvm_arm_vummu_init args = {0};
+    int ret;
+
+    if (!vms->ummu) {
+        return 0;
+    }
+
+    args.ipa_base = vms->memmap[VIRT_UBC_BASE_REG].base + UMMU_REG_OFFSET;
+    args.ipa_size = SINGLE_UMMU_REG_SIZE;
+
+    ret = kvm_vm_ioctl(kvm_state, KVM_ARM_VUMMU_INIT, &args);
+    if (ret) {
+        if (ret == -ENOTTY) {
+            warn_report("KVM_ARM_VUMMU_INIT not supported by host kernel; "
+                        "the realm UMMU window is unbacked (realm VMs use the "
+                        "external vUMMU only — UB passthrough will not work)");
+            return 0;
+        }
+        error_setg_errno(errp, -ret,
+                         "KVM_ARM_VUMMU_INIT failed for ipa=0x%llx size=0x%llx",
+                         (unsigned long long)args.ipa_base,
+                         (unsigned long long)args.ipa_size);
+        return -1;
+    }
+
+    info_report("vUMMU bound at realm IPA [0x%llx..0x%llx)",
+                (unsigned long long)args.ipa_base,
+                (unsigned long long)(args.ipa_base + args.ipa_size));
+    return 0;
+}
+#endif
+
 static int rme_create_realm(Error **errp)
 {
     int ret;
@@ -629,6 +689,12 @@ static int rme_create_realm(Error **errp)
     if (rme_log_realm_create(errp)) {
         return -1;
     }
+
+#ifdef CONFIG_CCA_UB
+    if (rme_init_vummu(errp)) {
+        return -1;
+    }
+#endif
 
     if (rme_init_ram(&rme_guest->init_ram, errp)) {
         return -1;
@@ -709,6 +775,60 @@ static void rme_set_rpv(Object *obj, const char *value, Error **errp)
     g_free(guest->personalization_value_str);
     guest->personalization_value_str = g_strdup(value);
 }
+
+#ifdef CONFIG_CCA_UB
+int rme_ub_iova_to_ipa(uint32_t eid, uint64_t iova, uint64_t *ipa)
+{
+    struct arm_rme_ub_iova_to_ipa trans_args = {
+        .eid = eid,
+        .iova = iova,
+    };
+    int ret;
+
+    ret = kvm_vm_enable_cap(kvm_state, KVM_CAP_ARM_RME, 0,
+                            KVM_CAP_ARM_RME_UB_IOVA_TO_IPA,
+                            (intptr_t)&trans_args);
+    if (ret) {
+        return ret;
+    }
+
+    *ipa = trans_args.ipa;
+    return 0;
+}
+
+int rme_fixup_usi_route(struct kvm_irq_routing_entry *route, uint64_t address,
+                        UBDevice *dev)
+{
+    uint16_t phys_eid = 0;
+    uint64_t ipa = 0;
+    uint32_t guest_eid;
+    int ret;
+
+    if (!object_dynamic_cast(OBJECT(dev), TYPE_VFIO_UB)) {
+        return 0;
+    }
+
+    guest_eid = ub_dev_get_guest_eid(dev);
+
+    if (guest_eid > UB_EID_MASK) {
+        return 1;
+    }
+
+    if (get_vfio_ub_dev_eid(guest_eid, &phys_eid) == false) {
+        return 1;
+    }
+
+    ret = rme_ub_iova_to_ipa(phys_eid, address, &ipa);
+    if (ret) {
+        return 1;
+    }
+
+    route->u.msi.address_lo = (uint32_t)ipa;
+    route->u.msi.address_hi = ipa >> 32;
+
+    return 0;
+}
+#endif /* CONFIG_CCA_UB */
 
 static int rme_get_measurement_algo(Object *obj, Error **errp)
 {
@@ -941,10 +1061,42 @@ int kvm_arm_handle_rme_dev(CPUState *cs, struct kvm_run *run)
         return -EINVAL;
     }
 
+#ifdef CONFIG_CCA_UB
+    if (run->rme_dev.guest_dev_bdf & UB_EID_MARKER) {
+        uint16_t phys_eid = 0;
+        run->rme_dev.vfio_dev =
+            get_vfio_ub_dev_eid(run->rme_dev.guest_dev_bdf & UB_EID_MASK,
+                                &phys_eid);
+        run->rme_dev.dev_bdf = phys_eid;
+        return 0;
+    }
+#endif
     /* Host dev bdf is valid if the dev is passthrough via VFIO */
     run->rme_dev.vfio_dev = get_vfio_dev_bdf(run->rme_dev.guest_dev_bdf, &run->rme_dev.dev_bdf);
     return 0;
 }
+
+#ifdef CONFIG_CCA_UB
+int kvm_arm_handle_ub_dev(CPUState *cs, struct kvm_run *run)
+{
+    ARMCPU *cpu = ARM_CPU(cs);
+    uint64_t entity_eid;
+    uint64_t phys_eid = 0;
+    bool is_realm;
+
+    if (!cpu->kvm_rme) {
+        return -EINVAL;
+    }
+
+    entity_eid = run->ub_dev.entity_eid_lo;
+    is_realm = get_vfio_ub_dev_eid_wide(entity_eid, &phys_eid);
+    run->ub_dev.phys_eid_lo = phys_eid;
+    run->ub_dev.phys_eid_hi = 0;
+    run->ub_dev.is_realm = is_realm ? 1 : 0;
+    run->ub_dev.vfio_dev = is_realm ? 1 : 0;
+    return 0;
+}
+#endif /* CONFIG_CCA_UB */
 
 int rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova, uint64_t *ipa)
 {
