@@ -132,6 +132,11 @@ hwaddr rme_mask_share_bit(hwaddr addr)
     return addr;
 }
 
+int rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova, uint64_t *ipa)
+{
+    return 0;
+}
+
 void kvm_update_hdbss_cap(bool enable, int hdbss_buffer_size)
 {
     g_assert_not_reached();

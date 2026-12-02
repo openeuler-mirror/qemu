@@ -59,6 +59,7 @@ extern bool kvm_csv3_npt_ex_allowed;
 
 bool kvm_arm_rme_enabled(void);
 hwaddr rme_mask_share_bit(hwaddr addr);
+int rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova, uint64_t *ipa);
 /**
  * kvm_irqchip_in_kernel:
  *
@@ -196,6 +197,7 @@ hwaddr rme_mask_share_bit(hwaddr addr);
 
 bool kvm_arm_rme_enabled(void);
 hwaddr rme_mask_share_bit(hwaddr addr);
+int rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova, uint64_t *ipa);
 
 #define kvm_irqchip_in_kernel() (false)
 #define kvm_irqchip_is_split() (false)

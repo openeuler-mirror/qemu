@@ -67,6 +67,8 @@
 #include <sys/eventfd.h>
 #endif
 
+#include "hw/vfio/pci.h"
+
 /* KVM uses PAGE_SIZE in its definition of KVM_COALESCED_MMIO_MAX. We
  * need to use the real host PAGE_SIZE, as that's what KVM will use.
  */
@@ -2194,6 +2196,29 @@ int kvm_irqchip_update_usi_route(KVMRouteChange *c, int virq, USIMessage msg, UB
 }
 #endif // CONFIG_UB
 
+static MSIMessage rme_fixup_pci_msi_address(PCIDevice *dev, MSIMessage msg)
+{
+    VFIOPCIDevice *vdev;
+    uint16_t host_dev_bdf;
+    uint64_t ipa = 0;
+    int ret;
+
+    if (!object_dynamic_cast(OBJECT(dev), TYPE_VFIO_PCI)) {
+        return msg;
+    }
+
+    vdev = VFIO_PCI(dev);
+    host_dev_bdf = vdev->host.bus << 8 |
+                   PCI_DEVFN(vdev->host.slot, vdev->host.function);
+    ret = rme_pte_iova_to_ipa(host_dev_bdf, msg.address, &ipa);
+
+    if (ret == 0 && ipa) {
+        msg.address = ipa;
+    }
+
+    return msg;
+}
+
 int kvm_irqchip_add_msi_route(KVMRouteChange *c, int vector, PCIDevice *dev)
 {
     struct kvm_irq_routing_entry kroute = {};
@@ -2203,6 +2228,9 @@ int kvm_irqchip_add_msi_route(KVMRouteChange *c, int vector, PCIDevice *dev)
 
     if (pci_available && dev) {
         msg = pci_get_msi_message(dev, vector);
+        if (kvm_arm_rme_enabled()) {
+            msg = rme_fixup_pci_msi_address(dev, msg);
+        }
     }
 
     if (kvm_gsi_direct_mapping()) {
@@ -3541,6 +3569,12 @@ bool __attribute__((weak)) kvm_arm_rme_enabled(void)
 hwaddr __attribute__((weak)) rme_mask_share_bit(hwaddr addr)
 {
     return addr;
+}
+
+int __attribute__((weak)) rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova,
+                                              uint64_t *ipa)
+{
+    return 0;
 }
 
 void kvm_update_hdbss_cap(bool enable, int hdbss_buffer_size)

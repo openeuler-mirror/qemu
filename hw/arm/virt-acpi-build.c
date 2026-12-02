@@ -1031,6 +1031,7 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
     uint32_t id = 0;
     GArray *smmu_idmaps = g_array_new(false, true, sizeof(AcpiIortIdMapping));
     GArray *its_idmaps = g_array_new(false, true, sizeof(AcpiIortIdMapping));
+    MachineState *ms = MACHINE(vms);
 
     AcpiTable table = { .sig = "IORT", .rev = 5, .oem_id = vms->oem_id,
                         .oem_table_id = vms->oem_table_id };
@@ -1041,7 +1042,7 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
         irq = vms->irqmap[VIRT_SMMU_ACCEL] + ARM_SPI_BASE;
         base = vms->memmap[VIRT_SMMU_ACCEL].base;
         num_smmus = vms->smmu_accel_count;
-    } else if (virt_has_smmuv3(vms)) {
+    } else if (virt_has_smmuv3(vms) && !kvm_arm_rme_vm_type(ms)) {
         irq = vms->irqmap[VIRT_SMMU] + ARM_SPI_BASE;
         base = vms->memmap[VIRT_SMMU].base;
         num_smmus = 1;
@@ -1051,7 +1052,7 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
     nb_nodes = 2; /* RC, ITS */
     nb_nodes += num_smmus; /* SMMU nodes */
 
-    if (virt_has_smmuv3(vms)) {
+    if (virt_has_smmuv3(vms) && !kvm_arm_rme_vm_type(ms)) {
         AcpiIortIdMapping next_range = {0};
 
         object_child_foreach_recursive(object_get_root(),
@@ -1175,7 +1176,7 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
     build_append_int_noprefix(table_data, 0, 3); /* Reserved */
 
     /* Output Reference */
-    if (virt_has_smmuv3(vms)) {
+    if (virt_has_smmuv3(vms) && !kvm_arm_rme_vm_type(ms)) {
         AcpiIortIdMapping *range;
 
         /* translated RIDs connect to SMMUv3 node: RC -> SMMUv3 -> ITS */

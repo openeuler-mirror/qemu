@@ -735,7 +735,7 @@ static inline int kvm_arm_rme_init(MachineState *ms)
 
 static inline int kvm_arm_rme_vm_type(MachineState *ms)
 {
-    g_assert_not_reached();
+    return 0;
 }
 
 static inline int kvm_arm_rme_vcpu_init(CPUState *cs)

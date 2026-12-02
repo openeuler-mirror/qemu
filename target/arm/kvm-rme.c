@@ -6,6 +6,8 @@
 
 #include "qemu/osdep.h"
 
+#include "hw/arm/virt.h"
+#include "hw/arm/smmuv3.h"
 #include "hw/boards.h"
 #include "hw/core/cpu.h"
 #include "hw/loader.h"
@@ -424,6 +426,17 @@ static int rme_configure_one(RmeGuest *guest, uint32_t cfg, Error **errp)
         args.hisi_cca_enable = (__u8)guest->hisi_cca_enable;
         cfg_str = "hisi cca enabled";
         break;
+    case ARM_RME_CONFIG_VSMMU_IRQS: {
+        VirtMachineState *vms = VIRT_MACHINE(qdev_get_machine());
+
+        if (!virt_has_smmuv3(vms)) {
+            return 0;
+        }
+        args.vsmmu_irqs.event_spi = vms->irqmap[VIRT_SMMU] + SMMU_IRQ_EVTQ;
+        args.vsmmu_irqs.gerror_spi = vms->irqmap[VIRT_SMMU] + SMMU_IRQ_GERROR;
+        cfg_str = "vsmmu irqs";
+        break;
+    }
     default:
         g_assert_not_reached();
     }
@@ -444,6 +457,7 @@ static int rme_configure(Error **errp)
         ARM_RME_CONFIG_RPV,
         ARM_RME_CONFIG_HASH_ALGO,
         ARM_RME_CONFIG_HISI_CCA,
+        ARM_RME_CONFIG_VSMMU_IRQS,
     };
 
     for (option = 0; option < ARRAY_SIZE(config_options); option++) {
@@ -902,6 +916,9 @@ int kvm_arm_rme_vcpu_init(CPUState *cs)
 
 int kvm_arm_rme_vm_type(MachineState *ms)
 {
+    if (!kvm_enabled()) {
+        return 0;
+    }
     if (rme_guest) {
         return KVM_VM_TYPE_ARM_REALM;
     }
@@ -926,5 +943,24 @@ int kvm_arm_handle_rme_dev(CPUState *cs, struct kvm_run *run)
 
     /* Host dev bdf is valid if the dev is passthrough via VFIO */
     run->rme_dev.vfio_dev = get_vfio_dev_bdf(run->rme_dev.guest_dev_bdf, &run->rme_dev.dev_bdf);
+    return 0;
+}
+
+int rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova, uint64_t *ipa)
+{
+    struct arm_rme_pte_iova_to_ipa trans_args = {
+        .host_dev_bdf = dev_bdf,
+        .iova = iova,
+    };
+    int ret;
+
+    ret = kvm_vm_enable_cap(kvm_state, KVM_CAP_ARM_RME, 0,
+                            KVM_CAP_ARM_RME_PTE_IOVA_TO_IPA,
+                            (intptr_t)&trans_args);
+    if (ret) {
+        return ret;
+    }
+
+    *ipa = trans_args.ipa;
     return 0;
 }

@@ -445,11 +445,13 @@ enum {
 #define KVM_CAP_ARM_RME_POPULATE_REALM		3
 #define KVM_CAP_ARM_RME_ACTIVATE_REALM		4
 #define KVM_CAP_ARM_RME_MAP_RAM_HISI_CCA	5
+#define KVM_CAP_ARM_RME_PTE_IOVA_TO_IPA		6
 
 /* List of configuration items accepted for KVM_CAP_ARM_RME_CONFIG_REALM */
 #define ARM_RME_CONFIG_RPV			0
 #define ARM_RME_CONFIG_HASH_ALGO		1
 #define ARM_RME_CONFIG_HISI_CCA		2
+#define ARM_RME_CONFIG_VSMMU_IRQS	3
 
 #define ARM_RME_CONFIG_MEASUREMENT_ALGO_SHA256		0
 #define ARM_RME_CONFIG_MEASUREMENT_ALGO_SHA512		1
@@ -474,6 +476,12 @@ struct arm_rme_config {
 			__u8	hisi_cca_enable;
 		};
 
+        /* cfg == ARM_RME_CONFIG_VSMMU_IRQS */
+        struct {
+            __u32 event_spi;
+            __u32 gerror_spi;
+        } vsmmu_irqs;
+
 		/* Fix the size of the union */
 		__u8	reserved[256];
 	};
@@ -497,6 +505,13 @@ struct kvm_cap_arm_rme_map_ram_args {
 	__u64 ram_base;
 	__u64 ram_size;
 	__u32 reserved[4];
+};
+
+struct arm_rme_pte_iova_to_ipa {
+    __u64 host_dev_bdf;
+    __u64 iova;
+    __u64 ipa;
+    __u64 reserved;
 };
 
 /* Device Control API on vcpu fd */
