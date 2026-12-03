@@ -716,9 +716,6 @@ static void aarch64_add_kvm_writable_properties(Object *obj)
     object_property_add(obj, "num-pmu-counters", "uint8",
                         arm_cpu_get_num_pmu_ctrs, arm_cpu_set_num_pmu_ctrs,
                         NULL, NULL);
-
-    object_property_add_bool(obj, "vnmi", cpu_arm_get_vnmi,
-                             cpu_arm_set_vnmi);
 }
 #endif /* CONFIG_KVM */
 
@@ -1147,6 +1144,9 @@ static void aarch64_host_initfn(Object *obj)
     if (arm_feature(&cpu->env, ARM_FEATURE_AARCH64)) {
         aarch64_add_sve_properties(obj);
         aarch64_add_pauth_properties(obj);
+
+        object_property_add_bool(obj, "vnmi", cpu_arm_get_vnmi,
+                                 cpu_arm_set_vnmi);
 
         if (kvm_check_extension(kvm_state, KVM_CAP_ARM_RME)) {
             aarch64_add_kvm_writable_properties(obj);
