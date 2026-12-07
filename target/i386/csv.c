@@ -1005,8 +1005,8 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
     MemoryRegion *system = get_system_memory();
     MemoryRegion *shared = address_space_csv3_shared_memory.root;
     MemoryRegion *child, *next;
-    unsigned long offset;
     bool need_lock;
+    unsigned long offset;
 
     if (!size || !smr_size || (smr_size & (smr_size - 1))) {
         error_report("%s: size or smr_size cannot be 0 or non-power-of-2",
@@ -1135,6 +1135,9 @@ static inline hwaddr csv3_hva_to_gfn(uint8_t *ptr)
 static int
 csv3_send_start(QEMUFile *f, uint64_t *bytes_sent)
 {
+    if (!kvm_csv3_npt_ex_enabled())
+        return -1;
+
     if (csv3_guest.sev_send_start)
         return csv3_guest.sev_send_start(f, bytes_sent);
     else
@@ -1311,9 +1314,20 @@ csv3_save_queued_outgoing_pages(QEMUFile *f, uint64_t *bytes_sent)
 static int
 csv3_receive_start(QEMUFile *f)
 {
-    if (csv3_guest.sev_receive_start)
-        return csv3_guest.sev_receive_start(f);
-    else
+    int ret;
+
+    if (!kvm_csv3_npt_ex_enabled())
+        return -1;
+
+    if (csv3_guest.sev_receive_start) {
+        ret = csv3_guest.sev_receive_start(f);
+        if (ret)
+            return ret;
+
+        ret = csv3_load_shared_memory_region();
+
+        return ret;
+    } else
         return -1;
 }
 
@@ -1550,6 +1564,120 @@ void csv3_send_finish(void)
 
 void csv3_receive_finish(void)
 {
+}
+
+/*
+ * Return true only if [addr, addr + size) has no guest RAM backing at
+ * all, i.e. it is a pure MMIO/hole range for which the destination has
+ * no shared aliases to re-establish.
+ *
+ * The range is guest-controlled and the list legitimately contains pure
+ * MMIO entries (a TPM range, the PCI hole, ...).  Classify it against
+ * the machine RAM layout instead of the first memory region returned by
+ * memory_region_find(): the latter clips the section to the first
+ * region it meets, so a range that starts in RAM and then crosses into
+ * an MMIO hole (or the reverse) was misclassified as MMIO.  Such an
+ * entry was then skipped, stayed in the shared region list, and later
+ * let an incoming shared page pass the receive validation although no
+ * shared backing had been installed for it.  Any range that does touch
+ * RAM now either converts cleanly or fails the caller's range
+ * validation.
+ */
+static bool is_gpa_mmio(uint64_t addr, uint64_t size)
+{
+    MachineState *machine = MACHINE(qdev_get_machine());
+    X86MachineState *x86ms = X86_MACHINE(machine);
+    uint64_t end, above_4g_end;
+
+    if (!size)
+        return false;
+
+    end = addr + size;
+    if (end < addr)
+        end = UINT64_MAX;
+
+    /* Intersects the below-4G RAM window? */
+    if (addr < x86ms->below_4g_mem_size)
+        return false;
+
+    /* Intersects the above-4G RAM window? */
+    above_4g_end = x86ms->above_4g_mem_start + x86ms->above_4g_mem_size;
+    if (x86ms->above_4g_mem_size &&
+        end > x86ms->above_4g_mem_start && addr < above_4g_end)
+        return false;
+
+    return true;
+}
+
+static int
+csv3_shared_regions_handler(unsigned long gpa, unsigned long size,
+                            long *param)
+{
+    unsigned long gpa_align;
+    unsigned long gpa_align_end;
+
+    if (size == 0 || param == NULL ||
+        csv3_smr_size == 0 || ((csv3_smr_size - 1) & csv3_smr_size))
+        return -1;
+
+    /*
+     * The guest can legitimately add non-RAM ranges such as shared
+     * device MMIO pages to the list; they have no shared backing to
+     * re-establish here.  Any other range that is not backed by RAM
+     * means the source tracking is corrupt, so fail the migration
+     * instead of silently skipping it.
+     */
+    if (is_gpa_mmio(gpa, size))
+        return 0;
+
+    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, NULL))
+        return -1;
+
+    gpa_align = QEMU_ALIGN_UP(gpa, csv3_smr_size);
+    gpa_align_end = QEMU_ALIGN_DOWN(gpa + size, csv3_smr_size);
+
+    if (gpa_align_end > gpa_align)
+        *param = (*param) + 1;
+
+    /*
+     * Several SMR-aligned shared regions can be alive at the same time --
+     * the firmware's DXE decompression area and the kernel SWIOTLB bounce
+     * buffer, for example -- and every one of them has to be re-established
+     * on the incoming side.  The alias name is derived from the GPA, so one
+     * call per region does not conflict.
+     */
+    csv3_secure_call_convert_private_to_shared(gpa, size, csv3_smr_size);
+    return 0;
+}
+
+int csv3_load_shared_memory_region(void)
+{
+    int ret;
+    int fw_error;
+    long param;
+
+    if (!csv3_enabled())
+        return -1;
+
+    if (!kvm_csv3_should_set_priv_mem()) {
+        error_report("KVM_CAP_HYGON_COCO_EXT_CSV3_SET_PRIV_MEM is off");
+        return -1;
+    }
+
+    trace_kvm_csv3_set_guest_private_memory();
+
+    ret = csv3_ioctl(KVM_CSV3_SET_GUEST_PRIVATE_MEMORY, NULL, &fw_error);
+    if (ret) {
+        error_report("%s: CSV3 fail set private memory, ret = %d"
+                     " fw_error=%d '%s'",
+                     __func__, ret, fw_error, fw_error_to_str(fw_error));
+        return -1;
+    }
+
+    param = 0;
+    ret = sev_shared_regions_list_traversal(csv3_shared_regions_handler, &param);
+
+    return ret;
 }
 
 int csv3_load_incoming_shared_regions_list(QEMUFile *f)
