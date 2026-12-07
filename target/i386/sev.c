@@ -1163,6 +1163,11 @@ sev_launch_get_measure(Notifier *notifier, void *unused)
     g_autofree guchar *data = NULL;
     struct kvm_sev_launch_measure measurement = {};
 
+    if (csv3_enabled() &&
+        (kvm_hygon_coco_ext_inuse & KVM_CAP_HYGON_COCO_EXT_CSV3_NPT_EX)) {
+        csv3_shared_memory_init();
+    }
+
     if (!sev_check_state(sev_common, SEV_STATE_LAUNCH_UPDATE)) {
         return;
     }
@@ -1259,8 +1264,6 @@ sev_launch_finish(SevCommonState *sev_common)
 
     if (csv3_enabled()) {
         SevGuestState *sev_guest = SEV_GUEST(sev_common);
-        if (kvm_hygon_coco_ext_inuse & KVM_CAP_HYGON_COCO_EXT_CSV3_NPT_EX)
-            csv3_shared_memory_init();
 
         if (sev_guest->host_data &&
            (kvm_hygon_coco_ext_inuse & KVM_CAP_HYGON_COCO_EXT_CSV3_LFINISH_EX)) {
