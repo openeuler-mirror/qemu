@@ -98,4 +98,7 @@ extern struct sev_ops sev_ops;
 
 void pc_system_parse_sev_metadata(uint8_t *flash_ptr, size_t flash_size);
 
+typedef int (*shared_regions_func)(unsigned long gpa, unsigned long size, long *param);
+int sev_shared_regions_list_traversal(shared_regions_func handle_func, long *param);
+
 #endif

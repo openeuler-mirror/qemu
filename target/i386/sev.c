@@ -3496,6 +3496,22 @@ static int _sev_receive_start(QEMUFile *f)
     return sev_receive_start(s, f);
 }
 
+int sev_shared_regions_list_traversal(shared_regions_func handle_func, long *param)
+{
+    struct shared_region *pos;
+    SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
+    int ret;
+
+    QTAILQ_FOREACH(pos, &s->shared_regions_list, list) {
+        ret = handle_func(pos->gfn_start << TARGET_PAGE_BITS,
+                          (pos->gfn_end - pos->gfn_start) << TARGET_PAGE_BITS,
+                          param);
+        if (ret)
+            return ret;
+    }
+    return 0;
+}
+
 struct sev_ops sev_ops = {
     .sev_ioctl = sev_ioctl,
     .fw_error_to_str = fw_error_to_str,

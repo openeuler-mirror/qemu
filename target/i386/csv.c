@@ -44,7 +44,9 @@
 
 uint32_t csv3_pin_pages_count = 0;
 
+#define CSV3_SMR_SIZE_FILE  "/sys/kernel/mm/csv3/smr_size"
 static unsigned long *csv3_shared_bmap = NULL;
+static unsigned int csv3_smr_size = 0;
 
 bool csv_kvm_cpu_reset_inhibit;
 uint32_t kvm_hygon_coco_ext;
@@ -57,9 +59,9 @@ struct ConfidentialGuestMemoryEncryptionOps csv3_memory_encryption_ops = {
     .save_setup = sev_save_setup,
     .save_outgoing_page = NULL,
     .load_incoming_page = csv3_load_incoming_page,
-    .is_gfn_in_unshared_region = NULL,
-    .save_outgoing_shared_regions_list = sev_save_outgoing_shared_regions_list,
-    .load_incoming_shared_regions_list = sev_load_incoming_shared_regions_list,
+    .is_gfn_in_unshared_region = sev_is_gfn_in_unshared_region,
+    .save_outgoing_shared_regions_list = csv3_save_outgoing_shared_regions_list,
+    .load_incoming_shared_regions_list = csv3_load_incoming_shared_regions_list,
     .queue_outgoing_page = csv3_queue_outgoing_page,
     .save_queued_outgoing_pages = csv3_save_queued_outgoing_pages,
     .queue_incoming_page = NULL,
@@ -72,6 +74,35 @@ struct ConfidentialGuestMemoryEncryptionOps csv3_memory_encryption_ops = {
         (CSV3_OUTGOING_PAGE_WINDOW_SIZE / TARGET_PAGE_SIZE)
 
 Csv3GuestState csv3_guest = { 0 };
+
+static unsigned int csv3_get_smr_size(void)
+{
+    FILE *fp;
+    char buffer[64];
+    unsigned int ret = 0;
+
+    fp = fopen(CSV3_SMR_SIZE_FILE, "r");
+    if (fp == NULL) {
+        error_report("No csv3 smr size sysfs");
+        goto exit;
+    }
+
+    if (NULL == fgets(buffer, sizeof(buffer), fp))
+        goto exit;
+
+    if (sscanf(buffer, "0x%x", &ret) == 1) {
+        if (ret != 0 && (ret & (ret - 1)) == 0)
+            goto exit;
+
+        ret = 0;
+    }
+
+exit:
+    if (fp)
+        fclose(fp);
+
+    return ret;
+}
 
 int
 csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops)
@@ -119,6 +150,8 @@ csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops)
         qemu_mutex_init(&csv3_guest.dma_map_regions_list_mutex);
         csv3_guest.sev_send_start = ops->sev_send_start;
         csv3_guest.sev_receive_start = ops->sev_receive_start;
+
+        csv3_smr_size = csv3_get_smr_size();
     }
     return 0;
 }
@@ -1433,6 +1466,64 @@ int csv3_load_incoming_context(QEMUFile *f)
 
     /* receive csv3 context. */
     return csv3_receive_encrypt_context(s, f);
+}
+
+int csv3_load_incoming_shared_regions_list(QEMUFile *f)
+{
+    int ret;
+    unsigned int smr_size;
+    unsigned int cpus, cores, threads, max_cpus;
+    MachineState *machine = MACHINE(qdev_get_machine());
+
+    smr_size = qemu_get_be32(f);
+    if (smr_size == 0 || smr_size != csv3_smr_size) {
+        error_report("invalid smr size %u, expected %u",
+                     smr_size, csv3_smr_size);
+        return -1;
+    }
+
+    cpus = qemu_get_be32(f);
+    cores = qemu_get_be32(f);
+    threads = qemu_get_be32(f);
+    max_cpus = qemu_get_be32(f);
+
+    if (cpus != machine->smp.cpus || cores != machine->smp.cores ||
+        threads != machine->smp.threads || max_cpus != machine->smp.max_cpus) {
+        error_report("invalid vcpu configure: cpus %u cores %u threads "
+                     "%u max_cpus %u, expected cpus %u cores %u "
+                     "threads %u max_cpus %u",
+                     cpus, cores, threads, max_cpus,
+                     machine->smp.cpus, machine->smp.cores,
+                     machine->smp.threads, machine->smp.max_cpus);
+        return -1;
+    }
+
+    ret = sev_load_incoming_shared_regions_list(f);
+    if (ret) {
+        error_report("failed to load shared regions list");
+        return -1;
+    }
+
+    return 0;
+}
+
+int csv3_save_outgoing_shared_regions_list(QEMUFile *f, uint64_t *bytes_sent)
+{
+    MachineState *machine = MACHINE(qdev_get_machine());
+
+    if (csv3_smr_size == 0) {
+        error_report("invalid csv3 smr size");
+        return -1;
+    }
+
+    qemu_put_be32(f, csv3_smr_size);
+    qemu_put_be32(f, machine->smp.cpus);
+    qemu_put_be32(f, machine->smp.cores);
+    qemu_put_be32(f, machine->smp.threads);
+    qemu_put_be32(f, machine->smp.max_cpus);
+    *bytes_sent += 20;
+
+    return sev_save_outgoing_shared_regions_list(f, bytes_sent);
 }
 
 int csv3_set_guest_private_memory(Error **errp)
