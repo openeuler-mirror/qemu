@@ -84,7 +84,8 @@ struct dma_map_region {
     QTAILQ_ENTRY(dma_map_region) list;
 };
 
-#define CSV3_OUTGOING_PAGE_WINDOW_SIZE (512 * TARGET_PAGE_SIZE)
+/* 256MiB dirty pages */
+#define CSV3_OUTGOING_PAGE_WINDOW_SIZE (512 * 128 * TARGET_PAGE_SIZE)
 
 struct guest_addr_entry {
     uint64_t share:    1;

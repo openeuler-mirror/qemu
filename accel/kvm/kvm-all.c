@@ -291,6 +291,7 @@ int kvm_physical_memory_addr_from_host(KVMState *s, void *ram,
 {
     KVMMemoryListener *kml = &s->memory_listener;
     int i, ret = 0;
+    int nr_used_slots = 0;
 
     kvm_slots_lock();
     for (i = 0; i < s->nr_slots; i++) {
@@ -300,6 +301,17 @@ int kvm_physical_memory_addr_from_host(KVMState *s, void *ram,
             *phys_addr = mem->start_addr + (ram - mem->ram);
             ret = 1;
             break;
+        }
+
+        if (kvm_csv3_npt_ex_enabled()) {
+            /*
+             * nr_slots may be 32760 or larger, but the number of slots
+             * actually used is very small.
+             */
+            if (mem->ram && mem->memory_size > 0)
+                nr_used_slots++;
+            if (nr_used_slots == kml->nr_used_slots)
+                break;
         }
     }
     kvm_slots_unlock();
