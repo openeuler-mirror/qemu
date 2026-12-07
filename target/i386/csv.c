@@ -75,6 +75,19 @@ struct ConfidentialGuestMemoryEncryptionOps csv3_memory_encryption_ops = {
 
 Csv3GuestState csv3_guest = { 0 };
 
+static Notifier csv3_migration_state;
+
+static void csv3_migration_state_notifier(Notifier *notifier, void *data)
+{
+    MigrationState *s = data;
+
+    if (migration_has_finished(s) ||
+        migration_has_failed(s)) {
+        /* if migration fails, reset secure_call_count_in_migration as zero */
+        csv3_guest.secure_call_count_in_migration = 0;
+    }
+}
+
 static unsigned int csv3_get_smr_size(void)
 {
     FILE *fp;
@@ -126,6 +139,7 @@ csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops)
         return -1;
 
     csv3_guest.policy = policy;
+    csv3_guest.secure_call_count = 0;
     if (csv3_enabled()) {
         /* bitmap_new() already returns a zeroed bitmap. */
         csv3_shared_bmap = bitmap_new(machine->ram_size >> TARGET_PAGE_BITS);
@@ -152,6 +166,7 @@ csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops)
         csv3_guest.sev_receive_start = ops->sev_receive_start;
 
         csv3_smr_size = csv3_get_smr_size();
+        migration_add_notifier(&csv3_migration_state, csv3_migration_state_notifier);
     }
     return 0;
 }
@@ -729,21 +744,20 @@ csv3_process_smr_unaligned_shared_range(unsigned long gpa,
     MemoryRegion *alias_mr;
     char *alias_name;
     unsigned long offset;
-    bool need_lock = !runstate_check(RUN_STATE_INMIGRATE);
 
-    /* The range is guest-controlled; reject it instead of asserting. */
+    /*
+     * The range is guest-controlled; reject it instead of asserting.
+     * The caller holds the BQL.
+     */
     if (!csv3_gpa_to_ram_offset(__func__, gpa, size, &offset))
         return;
 
     alias_mr = g_new(MemoryRegion, 1);
     alias_name = g_strdup_printf("csv3_unalgn_alias_0x%lx", gpa);
 
-    if (need_lock)
-         bql_lock();
-
     /*
-     * Publish the bits atomically: the migration thread may
-     * read this bitmap while the guest secure call is applied.
+     * Publish the bits atomically: the migration thread may read this
+     * bitmap while the guest secure call is applied.
      */
     bitmap_set_atomic(csv3_shared_bmap, offset >> TARGET_PAGE_BITS,
                       size >> TARGET_PAGE_BITS);
@@ -752,9 +766,6 @@ csv3_process_smr_unaligned_shared_range(unsigned long gpa,
                              address_space_csv3_shared_memory.root,
                              gpa, size);
     memory_region_add_subregion_overlap(get_system_memory(), gpa, alias_mr, 1);
-
-    if (need_lock)
-         bql_unlock();
 
     g_free(alias_name);
 }
@@ -817,12 +828,11 @@ csv3_sc_handle_smr_aligned_shared_region(unsigned long gpa, unsigned long size)
 {
     MemoryRegion *alias_mr;
     char *alias_name;
-    bool need_lock = !runstate_check(RUN_STATE_INMIGRATE);
 
     /*
      * This range is also derived from guest-controlled input; validate it
      * so an invalid range cannot abort QEMU or install an out-of-bounds
-     * alias.
+     * alias.  The caller holds the BQL.
      */
     if (!csv3_gpa_to_ram_offset(__func__, gpa, size, NULL))
         return;
@@ -830,17 +840,11 @@ csv3_sc_handle_smr_aligned_shared_region(unsigned long gpa, unsigned long size)
     alias_mr = g_new(MemoryRegion, 1);
     alias_name = g_strdup_printf("csv3_algn_alias_0x%lx", gpa);
 
-    if (need_lock)
-         bql_lock();
-
     memory_region_init_alias(alias_mr, NULL, alias_name,
                              get_system_memory(), gpa, size);
     memory_region_set_unmergeable(alias_mr, 1);
     memory_region_add_subregion_overlap(address_space_csv3_shared_memory.root,
                                         gpa, alias_mr, 1);
-
-    if (need_lock)
-         bql_unlock();
 
     g_free(alias_name);
 }
@@ -868,6 +872,7 @@ void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long
                                                 unsigned int smr_size)
 {
     unsigned long head_size, smr_aligned_size, tail_size;
+    bool need_lock;
 
     if (!size || !smr_size || (smr_size & (smr_size - 1))) {
         error_report("%s: size or smr_size cannot be 0 or non-power-of-2",
@@ -884,6 +889,18 @@ void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long
 
     if (!csv3_gpa_to_ram_offset(__func__, gpa, size, NULL))
         return;
+
+    /*
+     * The aliases and the shared bitmap are updated under the BQL.  Take
+     * it once for the whole conversion and publish secure_call_count
+     * under the same lock, so that the snapshot taken by the migration
+     * setup code (which also holds the BQL) never observes a conversion
+     * that is only partially applied.  The incoming migration path
+     * already holds the BQL.
+     */
+    need_lock = !runstate_check(RUN_STATE_INMIGRATE);
+    if (need_lock)
+        bql_lock();
 
     trace_kvm_csv3_secure_call_dec(gpa, size, smr_size);
 
@@ -908,6 +925,10 @@ void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long
                     QEMU_ALIGN_DOWN(gpa + size, smr_size), tail_size);
 
 end:
+    qatomic_inc(&csv3_guest.secure_call_count);
+    if (need_lock)
+        bql_unlock();
+
     /* Pin the SMR-unaligned unencrypted memory regions after applying
      * the MemoryRegion overlay.
      */
@@ -1008,12 +1029,18 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
      */
     csv3_shared_region_release(gpa,
                     (size + TARGET_PAGE_SIZE - 1) >> TARGET_PAGE_BITS);
-
     trace_kvm_csv3_secure_call_enc(gpa, size, smr_size);
 
+    /*
+     * Take the BQL around the bitmap and alias updates, and
+     * publish secure_call_count under the same lock once they
+     * are complete, so a migration setup snapshot (taken with
+     * the BQL held) cannot observe a partially applied
+     * conversion.
+     */
     need_lock = !runstate_check(RUN_STATE_INMIGRATE);
     if (need_lock)
-         bql_lock();
+        bql_lock();
 
     /*
      * The secure call converted the whole [gpa, gpa + size) range back to
@@ -1081,8 +1108,9 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
                                 "csv3_algn_alias_", true, gpa, size);
     }
 
+    qatomic_inc(&csv3_guest.secure_call_count);
     if (need_lock)
-         bql_unlock();
+        bql_unlock();
 }
 
 bool is_csv3_shared_memory(unsigned long offset)
@@ -1218,6 +1246,13 @@ csv3_queue_outgoing_page(uint8_t *ptr, uint32_t sz, uint64_t addr)
 {
     Csv3GuestState *s = &csv3_guest;
     uint32_t i = 0;
+    unsigned int count;
+
+    count = qatomic_read(&s->secure_call_count);
+    if (s->secure_call_count_in_migration != count) {
+        error_report("Secure call happens during csv3 migration");
+        goto err;
+    }
 
     if (!s->guest_addr_data) {
         s->guest_hva_data = g_new0(struct guest_hva_entry, CSV3_OUTGOING_PAGE_NUM);
@@ -1227,7 +1262,7 @@ csv3_queue_outgoing_page(uint8_t *ptr, uint32_t sz, uint64_t addr)
 
     if (s->guest_addr_len >= sizeof(struct guest_addr_entry) * CSV3_OUTGOING_PAGE_NUM) {
         error_report("Failed to queue outgoing page");
-        return 1;
+        goto err;
     }
 
     i = s->guest_addr_len / sizeof(struct guest_addr_entry);
@@ -1238,6 +1273,21 @@ csv3_queue_outgoing_page(uint8_t *ptr, uint32_t sz, uint64_t addr)
     s->guest_addr_len += sizeof(struct guest_addr_entry);
 
     return 0;
+
+err:
+    s->secure_call_count_in_migration = 0;
+    s->guest_addr_len = 0;
+
+    if (s->guest_hva_data)
+        g_free(s->guest_hva_data);
+
+    if (s->guest_addr_data)
+        g_free(s->guest_addr_data);
+
+    s->guest_hva_data = 0;
+    s->guest_addr_data = 0;
+
+    return 1;
 }
 
 int
@@ -1376,12 +1426,19 @@ csv3_send_encrypt_context(Csv3GuestState *s, QEMUFile *f, uint64_t *bytes_sent)
     guchar *trans;
     guchar *hdr;
     struct kvm_csv3_send_encrypt_context update = { };
+    unsigned int count;
+
+    count = qatomic_read(&csv3_guest.secure_call_count);
+    if (csv3_guest.secure_call_count_in_migration != count) {
+        error_report("Secure call happens during csv3 migration");
+        return -1;
+    }
 
     ret = csv3_send_get_context_len(&fw_error, &context_len, &hdr_len);
     if (context_len < 1 || hdr_len < 1) {
         error_report("%s: fail to get context length fw_error=%d '%s'",
                      __func__, fw_error, fw_error_to_str(fw_error));
-        return 1;
+        return -1;
     }
 
     /* allocate transport buffer */
@@ -1446,6 +1503,14 @@ csv3_receive_encrypt_context(Csv3GuestState *s, QEMUFile *f)
         goto err;
     }
 
+    /*
+     * Mark the receiver's state like a source that has performed secure
+     * calls.  The counter is local to this QEMU: it is snapshotted when
+     * an outgoing migration starts and compared while pages are queued,
+     * never sent on the stream, so marking it once here is enough.
+     */
+    qatomic_inc(&csv3_guest.secure_call_count);
+
 err:
     g_free(trans);
     g_free(hdr);
@@ -1466,6 +1531,25 @@ int csv3_load_incoming_context(QEMUFile *f)
 
     /* receive csv3 context. */
     return csv3_receive_encrypt_context(s, f);
+}
+
+void csv3_send_finish(void)
+{
+    csv3_guest.secure_call_count_in_migration = 0;
+    csv3_guest.guest_addr_len = 0;
+
+    if (csv3_guest.guest_hva_data)
+        g_free(csv3_guest.guest_hva_data);
+
+    if (csv3_guest.guest_addr_data)
+        g_free(csv3_guest.guest_addr_data);
+
+    csv3_guest.guest_hva_data = 0;
+    csv3_guest.guest_addr_data = 0;
+}
+
+void csv3_receive_finish(void)
+{
 }
 
 int csv3_load_incoming_shared_regions_list(QEMUFile *f)
@@ -1509,7 +1593,24 @@ int csv3_load_incoming_shared_regions_list(QEMUFile *f)
 
 int csv3_save_outgoing_shared_regions_list(QEMUFile *f, uint64_t *bytes_sent)
 {
+    unsigned int count;
     MachineState *machine = MACHINE(qdev_get_machine());
+
+    /*
+     * This runs from ram_save_setup() while
+     * qemu_savevm_state_setup() holds the BQL, the same lock
+     * under which the secure-call paths update the shared
+     * bitmap and publish secure_call_count.  The snapshot
+     * therefore never pairs a new count with a conversion that
+     * is not fully applied yet.  The shared regions list itself
+     * is copied under shared_regions_list_lock, because vCPU
+     * threads mutate it from KVM_HC_MAP_GPA_RANGE without the
+     * BQL.
+     */
+    assert(bql_locked());
+    count = qatomic_read(&csv3_guest.secure_call_count);
+    if (csv3_guest.secure_call_count_in_migration == 0)
+        csv3_guest.secure_call_count_in_migration = count;
 
     if (csv3_smr_size == 0) {
         error_report("invalid csv3 smr size");

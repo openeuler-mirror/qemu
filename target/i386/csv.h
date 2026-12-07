@@ -121,6 +121,8 @@ struct Csv3GuestState {
     struct guest_hva_entry *guest_hva_data;
     struct guest_addr_entry *guest_addr_data;
     size_t guest_addr_len;
+    unsigned int secure_call_count;
+    unsigned int secure_call_count_in_migration;
 
     int (*sev_send_start)(QEMUFile *f, uint64_t *bytes_sent);
     int (*sev_receive_start)(QEMUFile *f);
@@ -134,6 +136,8 @@ extern int csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops);
 extern int csv3_launch_encrypt_vmcb(void);
 void csv3_launch_finish_ex(char *host_data);
 void csv3_shared_memory_init(void);
+extern void csv3_send_finish(void);
+extern void csv3_receive_finish(void);
 
 int csv3_load_data(uint64_t gpa, uint8_t *ptr, uint64_t len, Error **errp);
 
