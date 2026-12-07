@@ -97,9 +97,11 @@
  * RAM_SAVE_FLAG_COMPRESS_PAGE just rename it.
  */
 /*
- * RAM_SAVE_FLAG_FULL was obsoleted in 2009, it can be reused now
+ * RAM_SAVE_FLAG_FULL was obsoleted in 2009, it can be reused now.
+ * 0x01 marks the shared regions list record, which is a control record and
+ * not a page.
  */
-#define RAM_SAVE_FLAG_FULL     0x01
+#define RAM_SAVE_FLAG_SHARED_REGIONS_LIST 0x01
 #define RAM_SAVE_FLAG_ZERO     0x02
 #define RAM_SAVE_FLAG_MEM_SIZE 0x04
 #define RAM_SAVE_FLAG_PAGE     0x08
@@ -1381,6 +1383,32 @@ static int ram_save_encrypted_page(RAMState *rs, PageSearchStatus *pss)
 /**
  * ram_save_shared_region_list: send the shared region list
  */
+static int ram_save_shared_region_list_early(RAMState *rs, QEMUFile *f)
+{
+    int ret;
+    uint64_t bytes_xmit = 0;
+    MachineState *ms = MACHINE(qdev_get_machine());
+    ConfidentialGuestSupportClass *cgs_class =
+        (ConfidentialGuestSupportClass *) object_get_class(OBJECT(ms->cgs));
+    struct ConfidentialGuestMemoryEncryptionOps *ops =
+        cgs_class->memory_encryption_ops;
+
+    /*
+     * The list must be sent before any page, but it is not a page: use the
+     * dedicated flag so that the destination neither resolves a RAMBlock
+     * for it nor marks a page as received.  It also works when no RAMBlock
+     * is migratable, since the record no longer borrows a block id.
+     */
+    qemu_put_be64(f, RAM_SAVE_FLAG_SHARED_REGIONS_LIST);
+    ret = ops->save_outgoing_shared_regions_list(f, &bytes_xmit);
+    if (ret < 0) {
+        return ret;
+    }
+    ram_transferred_add(8 + bytes_xmit);
+
+    return 0;
+}
+
 static int ram_save_shared_region_list(RAMState *rs, QEMUFile *f)
 {
     int ret;
@@ -1432,6 +1460,30 @@ static int ram_save_encrypted_cpu_state(RAMState *rs, QEMUFile *f)
     return 0;
 }
 
+static int load_shared_regions_list(QEMUFile *f)
+{
+    MachineState *ms = MACHINE(qdev_get_machine());
+    ConfidentialGuestSupportClass *cgs_class;
+    struct ConfidentialGuestMemoryEncryptionOps *ops;
+
+    if (!ms->cgs) {
+        error_report("Received a shared regions list without a confidential "
+                     "guest");
+        return -EINVAL;
+    }
+
+    cgs_class = (ConfidentialGuestSupportClass *)
+                object_get_class(OBJECT(ms->cgs));
+    ops = cgs_class->memory_encryption_ops;
+    if (!ops || !ops->load_incoming_shared_regions_list) {
+        error_report("The confidential guest cannot load a shared regions "
+                     "list");
+        return -EINVAL;
+    }
+
+    return ops->load_incoming_shared_regions_list(f);
+}
+
 static int load_encrypted_data(QEMUFile *f, uint8_t *ptr)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
@@ -1447,7 +1499,7 @@ static int load_encrypted_data(QEMUFile *f, uint8_t *ptr)
     if (flag == RAM_SAVE_ENCRYPTED_PAGE) {
         return ops->load_incoming_page(f, ptr);
     } else if (flag == RAM_SAVE_SHARED_REGIONS_LIST) {
-        return ops->load_incoming_shared_regions_list(f);
+        return load_shared_regions_list(f);
     } else if (flag == RAM_SAVE_ENCRYPTED_PAGE_BATCH) {
         return ops->queue_incoming_page(f, ptr);
     } else if (flag == RAM_SAVE_ENCRYPTED_PAGE_BATCH_END) {
@@ -3783,6 +3835,14 @@ static int ram_save_setup(QEMUFile *f, void *opaque)
             }
         }
 
+        if (kvm_csv3_enabled()) {
+            ret = ram_save_shared_region_list_early(*rsp, f);
+            if (ret < 0) {
+                qemu_file_set_error(f, ret);
+                return ret;
+            }
+        }
+
         qemu_put_be64(f, ram_bytes_total_with_ignored()
                          | RAM_SAVE_FLAG_MEM_SIZE);
 
@@ -4065,10 +4125,12 @@ static int ram_save_complete(QEMUFile *f, void *opaque)
 
         /* send the shared regions list */
         if (memcrypt_enabled()) {
-            ret = ram_save_shared_region_list(rs, f);
-            if (ret < 0) {
-                qemu_file_set_error(f, ret);
-                return ret;
+            if (!kvm_csv3_enabled()) {
+                ret = ram_save_shared_region_list(rs, f);
+                if (ret < 0) {
+                    qemu_file_set_error(f, ret);
+                    return ret;
+                }
             }
 
             /*
@@ -4938,6 +5000,12 @@ static int ram_load_precopy(QEMUFile *f)
             if (load_encrypted_data(f, host)) {
                     error_report("Failed to load encrypted data");
                     ret = -EINVAL;
+            }
+            break;
+        case RAM_SAVE_FLAG_SHARED_REGIONS_LIST:
+            if (load_shared_regions_list(f)) {
+                error_report("Failed to load the shared regions list");
+                ret = -EINVAL;
             }
             break;
         default:

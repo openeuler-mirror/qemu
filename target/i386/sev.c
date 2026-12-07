@@ -257,6 +257,14 @@ static const char *const sev_fw_errlist[] = {
 #define SHARED_REGION_LIST_CONT     0x1
 #define SHARED_REGION_LIST_END      0x2
 
+/*
+ * Bound the number of shared regions accepted from the migration
+ * stream: the destination installs one alias and one pin per
+ * entry, so an unbounded list would be a denial-of-service
+ * vector.
+ */
+#define SHARED_REGION_LIST_MAX_ENTRIES  65536
+
 #define ENCRYPTED_CPU_STATE_CONT    0x1
 #define ENCRYPTED_CPU_STATE_END     0x2
 
@@ -2713,23 +2721,47 @@ int sev_load_incoming_shared_regions_list(QEMUFile *f)
 {
     SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
     struct shared_region *shrd_region;
+    unsigned int nr_entries = 0;
     int status;
 
     status = qemu_get_be32(f);
     while (status == SHARED_REGION_LIST_CONT) {
+        if (++nr_entries > SHARED_REGION_LIST_MAX_ENTRIES) {
+            error_report("shared region list has more than %u entries",
+                         SHARED_REGION_LIST_MAX_ENTRIES);
+            return -1;
+        }
 
         shrd_region = g_malloc0(sizeof(*shrd_region));
         if (!shrd_region) {
-            return 0;
+            return -1;
         }
-        shrd_region->gfn_start = qemu_get_be32(f);
-        shrd_region->gfn_end = qemu_get_be32(f);
+
+        /*
+         * The list is guest-controlled and decides which incoming pages
+         * the destination treats as shared, so reject meaningless entries.
+         * The wire format carries 32-bit GFNs.  The list is not required
+         * to be ordered: a guest may share overlapping spans.
+         */
+        shrd_region->gfn_start = (uint32_t)qemu_get_be32(f);
+        shrd_region->gfn_end = (uint32_t)qemu_get_be32(f);
+        if (shrd_region->gfn_end <= shrd_region->gfn_start) {
+            error_report("invalid shared region [0x%lx, 0x%lx)",
+                         shrd_region->gfn_start, shrd_region->gfn_end);
+            g_free(shrd_region);
+            return -1;
+        }
 
         qemu_mutex_lock(&s->shared_regions_list_lock);
         QTAILQ_INSERT_TAIL(&s->shared_regions_list, shrd_region, list);
         qemu_mutex_unlock(&s->shared_regions_list_lock);
 
         status = qemu_get_be32(f);
+    }
+
+    if (status != SHARED_REGION_LIST_END) {
+        error_report("invalid shared region list terminator 0x%x", status);
+        return -1;
     }
     return 0;
 }
