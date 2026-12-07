@@ -195,6 +195,32 @@ csv3_ioctl(int cmd, void *data, int *error)
         return -1;
 }
 
+/*
+ * The firmware can transiently report -EBUSY while it is still busy with a
+ * previous secure call.  Retry a bounded number of times, yielding the CPU
+ * between attempts, so that a firmware that stays busy fails the operation
+ * instead of spinning the migrating thread forever.
+ */
+#define CSV3_IOCTL_BUSY_RETRIES     100
+#define CSV3_IOCTL_BUSY_DELAY_US    1000
+
+static int
+csv3_ioctl_retry_busy(int cmd, void *data, int *error)
+{
+    int ret, i;
+
+    for (i = 0; i < CSV3_IOCTL_BUSY_RETRIES; i++) {
+        ret = csv3_ioctl(cmd, data, error);
+        if (ret != -EBUSY)
+            return ret;
+        g_usleep(CSV3_IOCTL_BUSY_DELAY_US);
+    }
+
+    error_report("CSV3 secure call 0x%x still busy after %d retries",
+                 cmd, CSV3_IOCTL_BUSY_RETRIES);
+    return ret;
+}
+
 static const char *
 fw_error_to_str(int code)
 {
@@ -1213,7 +1239,9 @@ csv3_send_encrypt_data(Csv3GuestState *s, QEMUFile *f,
 
     trace_kvm_csv3_send_encrypt_data(trans, update.trans_len);
 
-    ret = csv3_ioctl(KVM_CSV3_SEND_ENCRYPT_DATA, &update, &fw_error);
+    ret = csv3_ioctl_retry_busy(KVM_CSV3_SEND_ENCRYPT_DATA, &update,
+                                &fw_error);
+
     if (ret) {
         error_report("%s: SEND_ENCRYPT_DATA ret=%d fw_error=%d '%s'",
                      __func__, ret, fw_error, fw_error_to_str(fw_error));
@@ -1380,7 +1408,9 @@ static int csv3_receive_encrypt_data(QEMUFile *f, uint8_t *ptr)
 
     trace_kvm_csv3_receive_encrypt_data(trans, update.trans_len, hdr, update.hdr_len);
 
-    ret = csv3_ioctl(KVM_CSV3_RECEIVE_ENCRYPT_DATA, &update, &fw_error);
+    ret = csv3_ioctl_retry_busy(KVM_CSV3_RECEIVE_ENCRYPT_DATA, &update,
+                                &fw_error);
+
     if (ret) {
         error_report("Error RECEIVE_ENCRYPT_DATA ret=%d fw_error=%d '%s'",
                      ret, fw_error, fw_error_to_str(fw_error));
@@ -1466,7 +1496,9 @@ csv3_send_encrypt_context(Csv3GuestState *s, QEMUFile *f, uint64_t *bytes_sent)
 
     trace_kvm_csv3_send_encrypt_context(trans, update.trans_len);
 
-    ret = csv3_ioctl(KVM_CSV3_SEND_ENCRYPT_CONTEXT, &update, &fw_error);
+    ret = csv3_ioctl_retry_busy(KVM_CSV3_SEND_ENCRYPT_CONTEXT, &update,
+                                &fw_error);
+
     if (ret) {
         error_report("%s: SEND_ENCRYPT_CONTEXT ret=%d fw_error=%d '%s'",
                      __func__, ret, fw_error, fw_error_to_str(fw_error));
@@ -1510,7 +1542,9 @@ csv3_receive_encrypt_context(Csv3GuestState *s, QEMUFile *f)
 
     trace_kvm_csv3_receive_encrypt_context(trans, update.trans_len, hdr, update.hdr_len);
 
-    ret = csv3_ioctl(KVM_CSV3_RECEIVE_ENCRYPT_CONTEXT, &update, &fw_error);
+    ret = csv3_ioctl_retry_busy(KVM_CSV3_RECEIVE_ENCRYPT_CONTEXT, &update,
+                                &fw_error);
+
     if (ret) {
         error_report("Error RECEIVE_ENCRYPT_CONTEXT ret=%d fw_error=%d '%s'",
                      ret, fw_error, fw_error_to_str(fw_error));
