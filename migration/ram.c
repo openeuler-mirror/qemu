@@ -75,6 +75,7 @@
 #include "target/i386/sev.h"
 #include "target/i386/csv.h"
 #include "sysemu/kvm.h"
+#include "sysemu/kvm_int.h"
 
 #include "hw/boards.h" /* for machine_dump_guest_core() */
 
@@ -2515,6 +2516,7 @@ static int ram_save_target_page_legacy(RAMState *rs, PageSearchStatus *pss)
      * for the transport purposes.
      */
     if (memcrypt_enabled() &&
+        !kvm_csv3_enabled() &&
         encrypted_test_list(rs, pss->block, pss->page)) {
         return ram_save_encrypted_page(rs, pss);
     }
@@ -2794,18 +2796,70 @@ static int ram_save_csv3_pages(RAMState *rs, PageSearchStatus *pss)
 
         /* Check the pages is dirty and if it is send it */
         if (page_dirty) {
-            ret = kvm_physical_memory_addr_from_host(kvm_state,
-                    block->host + (pss->page << TARGET_PAGE_BITS), &paddr);
-            /* Process ROM or MMIO */
-            if (paddr == RAM_ADDR_INVALID ||
-                memory_region_is_rom(block->mr)) {
-                tmppages = migration_ops->ram_save_target_page(rs, pss);
+            bool is_shared_block = !strcmp(block->idstr,
+                                           "csv3_shared_memory");
+            bool shared_page = false;
+
+            paddr = RAM_ADDR_INVALID;
+            ret = 0;
+            offset = (ram_addr_t)pss->page << TARGET_PAGE_BITS;
+
+            if (!memory_region_is_rom(block->mr) &&
+                /* vga.vram is mmio */
+                strcmp(memory_region_name(block->mr), "vga.vram") &&
+                /* flash0/1 is not used in receiver */
+                strcmp(memory_region_name(block->mr), "system.flash0") &&
+                strcmp(memory_region_name(block->mr), "system.flash1")) {
+                /*
+                 * Only the SMR-unaligned shared ranges are backed by
+                 * csv3_shared_memory and tracked in csv3_shared_bmap;
+                 * the rest of the block belongs to the private mapping.
+                 */
+                if (!is_shared_block || is_csv3_shared_memory(offset)) {
+                    shared_page = is_shared_block;
+                    ret = kvm_physical_memory_addr_from_host(kvm_state,
+                        block->host + offset, &paddr);
+                }
+            }
+
+            /*
+             * Process ROM or MMIO.  For csv3_shared_memory this also
+             * covers the pages of the private mapping, which are migrated
+             * through pc.ram.
+             */
+            if (ret == 0 || paddr == RAM_ADDR_INVALID) {
+                if (is_shared_block) {
+                    if (shared_page) {
+                        /*
+                         * The bitmap marks this page as live shared data,
+                         * so its shared alias must resolve it.  Dropping
+                         * the page would silently corrupt the destination;
+                         * fail the migration instead.
+                         */
+                        error_report("CSV3: shared page 0x" RAM_ADDR_FMT
+                                     " of %s cannot be resolved",
+                                     offset, block->idstr);
+                        return -1;
+                    }
+                    tmppages = 0;
+                } else if (!strcmp(block->idstr, "pc.ram") &&
+                           is_csv3_shared_memory(offset)) {
+                    /*
+                     * The page is shadowed by an SMR-unaligned shared
+                     * range: its live content lives in csv3_shared_memory
+                     * and is migrated from that block.  Skip the stale
+                     * pc.ram copy so that the destination cannot end up
+                     * with both contents.
+                     */
+                    tmppages = 0;
+                } else {
+                    tmppages = migration_ops->ram_save_target_page(rs, pss);
+                }
             } else {
                 /* Caculate the offset and host virtual address of the page */
-                offset = pss->page << TARGET_PAGE_BITS;
                 p = block->host + offset;
 
-                if (ops->queue_outgoing_page(p, TARGET_PAGE_SIZE, offset))
+                if (ops->queue_outgoing_page(p, TARGET_PAGE_SIZE, paddr))
                     return -1;
 
                 tmppages = 1;
@@ -3485,6 +3539,7 @@ static int ram_state_init(RAMState **rsp)
      * This must match with the initial values of dirty bitmap.
      */
     (*rsp)->migration_dirty_pages = (*rsp)->ram_bytes_total >> TARGET_PAGE_BITS;
+
     ram_state_reset(*rsp);
 
     return 0;

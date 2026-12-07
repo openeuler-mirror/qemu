@@ -48,11 +48,22 @@ static bool __attribute__((unused)) is_hygon_cpu(void)
 }
 
 bool csv3_enabled(void);
+bool is_csv3_shared_memory(unsigned long offset);
 
 #else
 
 #define is_hygon_cpu() (false)
 #define csv3_enabled() (false)
+
+/*
+ * The CSV3 implementation lives in target/i386 and is only built for
+ * CONFIG_CSV.  Common code such as migration/ram.c can still refer to the
+ * helper, so provide a link-time fallback for every other target.
+ */
+static inline bool is_csv3_shared_memory(unsigned long offset)
+{
+    return false;
+}
 
 #endif
 

@@ -44,6 +44,8 @@
 
 uint32_t csv3_pin_pages_count = 0;
 
+static unsigned long *csv3_shared_bmap = NULL;
+
 bool csv_kvm_cpu_reset_inhibit;
 uint32_t kvm_hygon_coco_ext;
 uint32_t kvm_hygon_coco_ext_inuse;
@@ -74,6 +76,7 @@ Csv3GuestState csv3_guest = { 0 };
 int
 csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops)
 {
+    MachineState *machine = MACHINE(qdev_get_machine());
     int fw_error;
     int ret;
     struct kvm_csv3_init_data data = { 0 };
@@ -93,9 +96,14 @@ csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops)
 
     csv3_guest.policy = policy;
     if (csv3_enabled()) {
+        /* bitmap_new() already returns a zeroed bitmap. */
+        csv3_shared_bmap = bitmap_new(machine->ram_size >> TARGET_PAGE_BITS);
+
         ret = ops->sev_ioctl(fd, KVM_CSV3_INIT, &data, &fw_error);
         if (ret) {
             csv3_guest.policy = 0;
+            g_free(csv3_shared_bmap);
+            csv3_shared_bmap = NULL;
             error_report("%s: Fail to initialize ret=%d fw_error=%d '%s'",
                        __func__, ret, fw_error, ops->fw_error_to_str(fw_error));
             return -1;
@@ -624,6 +632,52 @@ void csv3_shared_memory_init(void)
 }
 
 /*
+ * Translate a guest-supplied [gpa, gpa + size) range into an offset into
+ * machine->ram, validating that the range is fully contained in guest RAM
+ * and does not cross the PCI memory hole.
+ *
+ * Both gpa and size come from the guest, so the checks must not overflow:
+ * compare size against the remaining region size instead of computing
+ * gpa + size.  On failure, report the invalid range and return false.
+ */
+static bool csv3_gpa_to_ram_offset(const char *func, unsigned long gpa,
+                                   unsigned long size, unsigned long *offset)
+{
+    MachineState *machine = MACHINE(qdev_get_machine());
+    X86MachineState *x86ms = X86_MACHINE(machine);
+    unsigned long ram_offset;
+
+    if (gpa < x86ms->below_4g_mem_size) {
+        /* The range must not cross into the memory hole. */
+        if (size > x86ms->below_4g_mem_size - gpa)
+            goto invalid;
+        ram_offset = gpa;
+    } else if (gpa >= x86ms->above_4g_mem_start) {
+        ram_offset = gpa - x86ms->above_4g_mem_start;
+        if (ram_offset > x86ms->above_4g_mem_size ||
+            size > x86ms->above_4g_mem_size - ram_offset)
+            goto invalid;
+        ram_offset += x86ms->below_4g_mem_size;
+    } else {
+        /* The range starts inside the memory hole. */
+        goto invalid;
+    }
+
+    /* machine->ram provides a contiguous view of guest RAM. */
+    if (ram_offset > machine->ram_size ||
+        size > machine->ram_size - ram_offset)
+        goto invalid;
+
+    if (offset)
+        *offset = ram_offset;
+    return true;
+
+invalid:
+    error_report("%s: invalid gpa 0x%lx size 0x%lx", func, gpa, size);
+    return false;
+}
+
+/*
  * Install a shared-memory alias for an SMR-unaligned GPA range.
  *
  * For a GPA range that is NOT aligned to the CSV3 hardware SMR, the
@@ -639,12 +693,27 @@ static void
 csv3_process_smr_unaligned_shared_range(unsigned long gpa,
                                         unsigned long size)
 {
-    MemoryRegion *alias_mr = g_new(MemoryRegion, 1);
-    char *alias_name = g_strdup_printf("csv3_unalgn_alias_0x%lx", gpa);
+    MemoryRegion *alias_mr;
+    char *alias_name;
+    unsigned long offset;
     bool need_lock = !runstate_check(RUN_STATE_INMIGRATE);
+
+    /* The range is guest-controlled; reject it instead of asserting. */
+    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, &offset))
+        return;
+
+    alias_mr = g_new(MemoryRegion, 1);
+    alias_name = g_strdup_printf("csv3_unalgn_alias_0x%lx", gpa);
 
     if (need_lock)
          bql_lock();
+
+    /*
+     * Publish the bits atomically: the migration thread may
+     * read this bitmap while the guest secure call is applied.
+     */
+    bitmap_set_atomic(csv3_shared_bmap, offset >> TARGET_PAGE_BITS,
+                      size >> TARGET_PAGE_BITS);
 
     memory_region_init_alias(alias_mr, NULL, alias_name,
                              address_space_csv3_shared_memory.root,
@@ -713,9 +782,20 @@ csv3_sc_handle_smr_unaligned_shared_region(unsigned long gpa, unsigned long size
 static void
 csv3_sc_handle_smr_aligned_shared_region(unsigned long gpa, unsigned long size)
 {
-    MemoryRegion *alias_mr = g_new(MemoryRegion, 1);
-    char *alias_name = g_strdup_printf("csv3_algn_alias_0x%lx", gpa);
+    MemoryRegion *alias_mr;
+    char *alias_name;
     bool need_lock = !runstate_check(RUN_STATE_INMIGRATE);
+
+    /*
+     * This range is also derived from guest-controlled input; validate it
+     * so an invalid range cannot abort QEMU or install an out-of-bounds
+     * alias.
+     */
+    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, NULL))
+        return;
+
+    alias_mr = g_new(MemoryRegion, 1);
+    alias_name = g_strdup_printf("csv3_algn_alias_0x%lx", gpa);
 
     if (need_lock)
          bql_lock();
@@ -754,19 +834,23 @@ csv3_sc_handle_smr_aligned_shared_region(unsigned long gpa, unsigned long size)
 void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long size,
                                                 unsigned int smr_size)
 {
-    MachineState *machine = MACHINE(qdev_get_machine());
-    X86MachineState *x86ms = X86_MACHINE(machine);
     unsigned long head_size, smr_aligned_size, tail_size;
 
-    if (!size || !smr_size) {
-        error_report("%s: size or smr_size cannot be 0", __func__);
+    if (!size || !smr_size || (smr_size & (smr_size - 1))) {
+        error_report("%s: size or smr_size cannot be 0 or non-power-of-2",
+                     __func__);
         return;
     }
 
-    /* The enc/dec range should not intersect the memory hole. */
-    g_assert((gpa < x86ms->below_4g_mem_size &&
-              (gpa + size) <= x86ms->below_4g_mem_size) ||
-             gpa >= x86ms->above_4g_mem_start);
+    if ((gpa & (TARGET_PAGE_SIZE - 1)) ||
+        (size & (TARGET_PAGE_SIZE - 1))) {
+        error_report("%s: gpa 0x%lx size 0x%lx are not page aligned",
+                     __func__, gpa, size);
+        return;
+    }
+
+    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, NULL))
+        return;
 
     trace_kvm_csv3_secure_call_dec(gpa, size, smr_size);
 
@@ -799,6 +883,57 @@ end:
 }
 
 /*
+ * Trim a CSV3 alias so that only its still-shared parts remain.
+ *
+ * A guest secure call may convert an arbitrary page-aligned subrange of
+ * a previously shared alias back to private.  Removing the whole alias
+ * would expose the private backend for pages that are still shared,
+ * while keeping it would leave the shared backend mapped over pages
+ * that are now private and would make is_csv3_shared_memory() disagree
+ * with the actual mapping.  Split the alias at the converted range
+ * boundaries instead.
+ */
+static void csv3_alias_split_at(MemoryRegion *parent, MemoryRegion *child,
+                                MemoryRegion *alias_src,
+                                const char *name_prefix,
+                                bool unmergeable,
+                                unsigned long gpa, unsigned long size)
+{
+    uint64_t start = child->addr;
+    uint64_t end = start + int128_get64(child->size);
+    uint64_t conv_end = gpa + size;
+    MemoryRegion *alias_mr;
+    char *alias_name;
+
+
+    memory_region_del_subregion(parent, child);
+    object_unparent(OBJECT(child));
+    g_free(child);
+
+    if (start < gpa) {
+        alias_mr = g_new(MemoryRegion, 1);
+        alias_name = g_strdup_printf("%s0x%lx", name_prefix, start);
+        memory_region_init_alias(alias_mr, NULL, alias_name, alias_src,
+                                 start, gpa - start);
+        if (unmergeable)
+            memory_region_set_unmergeable(alias_mr, 1);
+        memory_region_add_subregion_overlap(parent, start, alias_mr, 1);
+        g_free(alias_name);
+    }
+
+    if (conv_end < end) {
+        alias_mr = g_new(MemoryRegion, 1);
+        alias_name = g_strdup_printf("%s0x%lx", name_prefix, conv_end);
+        memory_region_init_alias(alias_mr, NULL, alias_name, alias_src,
+                                 conv_end, end - conv_end);
+        if (unmergeable)
+            memory_region_set_unmergeable(alias_mr, 1);
+        memory_region_add_subregion_overlap(parent, conv_end, alias_mr, 1);
+        g_free(alias_name);
+    }
+}
+
+/*
  * Handle a guest secure call that converts a [gpa, gpa + size) range
  * from shared back to private.
  *
@@ -813,22 +948,27 @@ end:
 void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long size,
                                                 unsigned int smr_size)
 {
-    MachineState *machine = MACHINE(qdev_get_machine());
-    X86MachineState *x86ms = X86_MACHINE(machine);
     MemoryRegion *system = get_system_memory();
     MemoryRegion *shared = address_space_csv3_shared_memory.root;
     MemoryRegion *child, *next;
+    unsigned long offset;
     bool need_lock;
 
-    if (!size || !smr_size) {
-        error_report("%s: size or smr_size cannot be 0", __func__);
+    if (!size || !smr_size || (smr_size & (smr_size - 1))) {
+        error_report("%s: size or smr_size cannot be 0 or non-power-of-2",
+                     __func__);
         return;
     }
 
-    /* The enc/dec range should not intersect the memory hole. */
-    g_assert((gpa < x86ms->below_4g_mem_size &&
-              (gpa + size) <= x86ms->below_4g_mem_size) ||
-             gpa >= x86ms->above_4g_mem_start);
+    if ((gpa & (TARGET_PAGE_SIZE - 1)) ||
+        (size & (TARGET_PAGE_SIZE - 1))) {
+        error_report("%s: gpa 0x%lx size 0x%lx are not page aligned",
+                     __func__, gpa, size);
+        return;
+    }
+
+    if (!csv3_gpa_to_ram_offset(__func__, gpa, size, &offset))
+        return;
 
     /* Unpin the SMR-unaligned unencrypted memory regions before
      * revoking the MemoryRegion overlay.
@@ -843,6 +983,15 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
          bql_lock();
 
     /*
+     * The secure call converted the whole [gpa, gpa + size) range back to
+     * private, so clear its bitmap bits once here rather than once per
+     * matching alias below.  Only the SMR-unaligned subranges were set in
+     * the bitmap, so clearing the SMR-aligned part is a no-op.
+     */
+    bitmap_clear(csv3_shared_bmap, offset >> TARGET_PAGE_BITS,
+                 size >> TARGET_PAGE_BITS);
+
+    /*
      * Remove every alias previously installed by
      * csv3_process_smr_unaligned_shared_range() that falls within
      * [gpa, gpa + size). Match by the well-known name prefix to avoid
@@ -850,6 +999,8 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
      * happen to be covered by this GPA range.
      */
     QTAILQ_FOREACH_SAFE(child, &system->subregions, subregions_link, next) {
+        uint64_t child_start, child_end;
+
         /* The subregions list is sorted by descending priority, so
          * once priority drops below CSV3 alias priority, no later CSV3
          * alias can match. The priority of target child must be 1, see
@@ -861,12 +1012,13 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
             !child->name ||
             !g_str_has_prefix(child->name, "csv3_unalgn_alias_"))
             continue;
-        if (gpa <= child->addr &&
-            (gpa + size) >= (child->addr + int128_get64(child->size))) {
-            memory_region_del_subregion(system, child);
-            object_unparent(OBJECT(child));
-            g_free(child);
-        }
+
+        child_start = child->addr;
+        child_end = child_start + int128_get64(child->size);
+        if (gpa < child_end && gpa + size > child_start)
+            csv3_alias_split_at(system, child,
+                                address_space_csv3_shared_memory.root,
+                                "csv3_unalgn_alias_", false, gpa, size);
     }
 
     /*
@@ -875,6 +1027,8 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
      * address space within [gpa, gpa + size).
      */
     QTAILQ_FOREACH_SAFE(child, &shared->subregions, subregions_link, next) {
+        uint64_t child_start, child_end;
+
         /* The subregions list is sorted by descending priority, so
          * once priority drops below CSV3 alias priority, no later CSV3
          * alias can match. The priority of target child must be 1, see
@@ -886,16 +1040,26 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
             !child->name ||
             !g_str_has_prefix(child->name, "csv3_algn_alias_"))
             continue;
-        if (gpa <= child->addr &&
-            (gpa + size) >= (child->addr + int128_get64(child->size))) {
-            memory_region_del_subregion(shared, child);
-            object_unparent(OBJECT(child));
-            g_free(child);
-        }
+
+        child_start = child->addr;
+        child_end = child_start + int128_get64(child->size);
+        if (gpa < child_end && gpa + size > child_start)
+            csv3_alias_split_at(shared, child, get_system_memory(),
+                                "csv3_algn_alias_", true, gpa, size);
     }
 
     if (need_lock)
          bql_unlock();
+}
+
+bool is_csv3_shared_memory(unsigned long offset)
+{
+    MachineState *machine = MACHINE(qdev_get_machine());
+
+    if (csv3_shared_bmap && offset < machine->ram_size)
+        return test_bit(offset >> TARGET_PAGE_BITS, csv3_shared_bmap);
+    else
+        return false;
 }
 
 static inline hwaddr csv3_hva_to_gfn(uint8_t *ptr)
@@ -1037,7 +1201,7 @@ csv3_queue_outgoing_page(uint8_t *ptr, uint32_t sz, uint64_t addr)
     s->guest_hva_data[i].hva = (uintptr_t)ptr;
     s->guest_addr_data[i].share = 0;
     s->guest_addr_data[i].reserved = 0;
-    s->guest_addr_data[i].gfn = csv3_hva_to_gfn(ptr);
+    s->guest_addr_data[i].gfn = addr >> TARGET_PAGE_BITS;
     s->guest_addr_len += sizeof(struct guest_addr_entry);
 
     return 0;
@@ -1111,6 +1275,9 @@ static int csv3_receive_encrypt_data(QEMUFile *f, uint8_t *ptr)
                           NULL);
             if (hva)
                 memcpy(hva, trans + i * TARGET_PAGE_SIZE, TARGET_PAGE_SIZE);
+
+            /* Must be set zero as firmware defaults to using all-zero shared pages for HMAC. */
+            memset(trans + i * TARGET_PAGE_SIZE, 0x00, TARGET_PAGE_SIZE);
         }
     }
 
