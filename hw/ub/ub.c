@@ -685,6 +685,42 @@ UBDevice *ub_find_device_by_eid(UBBus *bus, uint32_t eid)
     return NULL;
 }
 
+#ifdef CONFIG_CCA_UB
+UBDevice *ub_find_device_by_guest_eid(UBBus *bus, uint32_t eid)
+{
+    uint64_t offset =
+        ub_cfg_offset_to_emulated_offset(UB_CFG0_BASIC_EID_START, true);
+    UBDevice *dev;
+
+    QLIST_FOREACH(dev, &bus->devices, node) {
+        if (dev->config && *(uint32_t *)(dev->config + offset) == eid) {
+            return dev;
+        }
+    }
+
+    return NULL;
+}
+
+UBDevice *ub_find_device_by_guest_eid_global(uint32_t eid)
+{
+    BusControllerState *ubc;
+
+    QLIST_FOREACH(ubc, &ub_bus_controllers, node) {
+        UBDevice *dev;
+
+        if (!ubc->bus) {
+            continue;
+        }
+        dev = ub_find_device_by_guest_eid(ubc->bus, eid);
+        if (dev) {
+            return dev;
+        }
+    }
+
+    return NULL;
+}
+#endif
+
 static void ub_device_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *k = DEVICE_CLASS(klass);
@@ -1247,6 +1283,15 @@ uint32_t ub_dev_get_ueid(UBDevice *udev)
     uint64_t offset = ub_cfg_offset_to_emulated_offset(UB_CFG0_DEV_UEID_OFFSET, true);
     return *(uint32_t *)(udev->config + offset);
 }
+
+#ifdef CONFIG_CCA_UB
+uint32_t ub_dev_get_guest_eid(UBDevice *udev)
+{
+    uint64_t offset =
+        ub_cfg_offset_to_emulated_offset(UB_CFG0_BASIC_EID_START, true);
+    return *(uint32_t *)(udev->config + offset);
+}
+#endif
 
 enum UbDeviceType ub_dev_get_type(UBDevice *udev)
 {

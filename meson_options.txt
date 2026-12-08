@@ -295,6 +295,8 @@ option('sndio', type: 'feature', value: 'auto',
 
 option('ub', type: 'feature', value: 'disabled',
        description: 'unify bus support')
+option('cca_ub', type: 'feature', value: 'disabled',
+       description: 'CCA UB device support')
 option('ubmem_vmmu', type: 'feature', value: 'auto',
        description: 'UBMEM VMMU device support')
 

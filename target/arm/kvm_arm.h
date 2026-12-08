@@ -549,6 +549,11 @@ void kvm_arm_rme_init_gpa_space(hwaddr highest_gpa, PCIBus *pci_bus);
 Object *kvm_arm_rme_get_measurement_log(void);
 
 int kvm_arm_handle_rme_dev(CPUState *cs, struct kvm_run *run);
+#ifdef CONFIG_CCA_UB
+int kvm_arm_handle_ub_dev(CPUState *cs, struct kvm_run *run);
+int rme_fixup_usi_route(struct kvm_irq_routing_entry *route, uint64_t address,
+                        UBDevice *dev);
+#endif
 
 int kvm_arm_get_writable_id_regs(ARMCPU *cpu, IdRegMap *idregmap);
 
@@ -735,7 +740,7 @@ static inline int kvm_arm_rme_init(MachineState *ms)
 
 static inline int kvm_arm_rme_vm_type(MachineState *ms)
 {
-    g_assert_not_reached();
+    return 0;
 }
 
 static inline int kvm_arm_rme_vcpu_init(CPUState *cs)

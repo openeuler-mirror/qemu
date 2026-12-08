@@ -1090,7 +1090,11 @@ static void vfio_realize(UBDevice *udev, Error **errp)
     qemu_log("sysfsdev %s\n", vdev->vbasedev.sysfsdev);
 
     vdev->vbasedev.name = g_path_get_basename(vdev->vbasedev.sysfsdev);
-    if (ub_device_check_ummu_is_nested(udev) && !vdev->vbasedev.iommufd) {
+    if (ub_device_check_ummu_is_nested(udev) && !vdev->vbasedev.iommufd
+#ifdef CONFIG_CCA_UB
+        && !kvm_arm_rme_enabled()
+#endif
+       ) {
         error_setg(errp, "iommufd is require for nested ummu.");
         goto error;
     }
@@ -1432,6 +1436,54 @@ static void vfio_instance_finalize(Object *obj)
     g_free(vdev->usi);
     g_free(vdev->usi_vectors);
 }
+
+#ifdef CONFIG_CCA_UB
+bool get_vfio_ub_dev_eid_wide(uint64_t guest_eid, uint64_t *phys_eid)
+{
+    UBDevice *udev;
+    VFIOUBDevice *vdev;
+    uint32_t host_eid;
+
+    udev = ub_find_device_by_guest_eid_global((uint32_t)guest_eid);
+    if (!udev) {
+        return false;
+    }
+
+    vdev = VFIO_UB_SAFE(udev);
+    if (!vdev) {
+        return false;
+    }
+
+    host_eid = sysfs_get_ub_device_bus_instance_eid(vdev->vbasedev.sysfsdev);
+    if (host_eid == UINT32_MAX) {
+        return false;
+    }
+
+    *phys_eid = host_eid;
+    return true;
+}
+
+bool get_vfio_ub_dev_eid(uint16_t guest_eid, uint16_t *phys_eid)
+{
+    uint64_t phys = 0;
+    bool ret = get_vfio_ub_dev_eid_wide(guest_eid, &phys);
+
+    if (phys_eid) {
+        *phys_eid = (uint16_t)phys;
+    }
+    return ret;
+}
+#else /* !CONFIG_CCA_UB */
+bool get_vfio_ub_dev_eid_wide(uint64_t guest_eid, uint64_t *phys_eid)
+{
+    return false;
+}
+
+bool get_vfio_ub_dev_eid(uint16_t guest_eid, uint16_t *phys_eid)
+{
+    return false;
+}
+#endif /* CONFIG_CCA_UB */
 
 static const TypeInfo vfio_ub_dev_info = {
     .name = TYPE_VFIO_UB,
