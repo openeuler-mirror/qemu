@@ -171,8 +171,8 @@ typedef struct AcpiUbrtTable {
 #define UBIOS_INFO_TABLE_SIZE (sizeof(DtsRootTable))
 
 /* Call ID Service table constants */
-#define UB_CALL_ID_USAGE_UB_MSG     3
-#define UB_CALL_ID_OWNER_OS         0x20000000
+#define UB_CALL_ID_USAGE_UB_MSG     4
+#define UB_CALL_ID_OWNER_OS         0x10000000
 #define DTS_SIG_CALL_ID_SERVICE     "call_id_service"
 #define UB_CIS_INFO_QUERY 0xC00B0040
 #define UB_CIS_INFO_REFRESH 0xC00B0041
