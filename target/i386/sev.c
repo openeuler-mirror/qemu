@@ -44,6 +44,7 @@
 #include "hw/i386/pc.h"
 #include "exec/address-spaces.h"
 #include "qemu/queue.h"
+#include "qemu/thread.h"
 
 OBJECT_DECLARE_TYPE(SevCommonState, SevCommonStateClass, SEV_COMMON)
 OBJECT_DECLARE_TYPE(SevGuestState, SevCommonStateClass, SEV_GUEST)
@@ -173,6 +174,14 @@ struct SevGuestState {
 
     QTAILQ_HEAD(, shared_region) shared_regions_list;
 
+    /*
+     * Protects shared_regions_list.  vCPU threads mutate the list
+     * from KVM_HC_MAP_GPA_RANGE without holding the BQL, while the
+     * migration thread and the incoming page validation traverse
+     * it, so the BQL alone cannot serialize the accesses.
+     */
+    QemuMutex shared_regions_list_lock;
+
     /* link list used for HYGON CSV */
     CsvBatchCmdList *csv_batch_cmd_list;
 };
@@ -247,6 +256,14 @@ static const char *const sev_fw_errlist[] = {
 
 #define SHARED_REGION_LIST_CONT     0x1
 #define SHARED_REGION_LIST_END      0x2
+
+/*
+ * Bound the number of shared regions accepted from the migration
+ * stream: the destination installs one alias and one pin per
+ * entry, so an unbounded list would be a denial-of-service
+ * vector.
+ */
+#define SHARED_REGION_LIST_MAX_ENTRIES  65536
 
 #define ENCRYPTED_CPU_STATE_CONT    0x1
 #define ENCRYPTED_CPU_STATE_END     0x2
@@ -1163,6 +1180,11 @@ sev_launch_get_measure(Notifier *notifier, void *unused)
     g_autofree guchar *data = NULL;
     struct kvm_sev_launch_measure measurement = {};
 
+    if (csv3_enabled() &&
+        (kvm_hygon_coco_ext_inuse & KVM_CAP_HYGON_COCO_EXT_CSV3_NPT_EX)) {
+        csv3_shared_memory_init();
+    }
+
     if (!sev_check_state(sev_common, SEV_STATE_LAUNCH_UPDATE)) {
         return;
     }
@@ -1259,8 +1281,6 @@ sev_launch_finish(SevCommonState *sev_common)
 
     if (csv3_enabled()) {
         SevGuestState *sev_guest = SEV_GUEST(sev_common);
-        if (kvm_hygon_coco_ext_inuse & KVM_CAP_HYGON_COCO_EXT_CSV3_NPT_EX)
-            csv3_shared_memory_init();
 
         if (sev_guest->host_data &&
            (kvm_hygon_coco_ext_inuse & KVM_CAP_HYGON_COCO_EXT_CSV3_LFINISH_EX)) {
@@ -1553,7 +1573,11 @@ sev_vm_state_change(void *opaque, bool running, RunState state)
     if (running) {
         if (sev_check_state(sev_common, SEV_STATE_RECEIVE_UPDATE)) {
             sev_receive_finish(sev_common);
-        } else if (!sev_check_state(sev_common, SEV_STATE_RUNNING)) {
+            if (csv3_enabled())
+                csv3_receive_finish();
+        } else if (!sev_check_state(sev_common, SEV_STATE_RUNNING) &&
+                   /* in case send migration fail */
+                   !sev_check_state(sev_common, SEV_STATE_SEND_UPDATE)) {
             klass->launch_finish(sev_common);
         }
     }
@@ -1666,6 +1690,8 @@ sev_migration_state_notifier(Notifier *notifier, void *data)
         SevCommonState *sev_common = SEV_COMMON(MACHINE(qdev_get_machine())->cgs);
         if (sev_check_state(sev_common, SEV_STATE_SEND_UPDATE)) {
             sev_send_finish();
+            if (csv3_enabled())
+                csv3_send_finish();
         }
     }
 }
@@ -1885,9 +1911,6 @@ static int sev_common_kvm_init(ConfidentialGuestSupport *cgs, Error **errp)
                 error_setg(errp, "%s: failed to create encryption context", __func__);
                 return -1;
             }
-            if (klass->kvm_init && klass->kvm_init(cgs, errp)) {
-                return -1;
-            }
         } else {
             /*
              * The CSV2 guest is not resettable after migrated to target machine,
@@ -1897,6 +1920,9 @@ static int sev_common_kvm_init(ConfidentialGuestSupport *cgs, Error **errp)
             if (is_hygon_cpu() && sev_es_enabled()) {
                 csv_kvm_cpu_reset_inhibit = true;
             }
+        }
+        if (klass->kvm_init && klass->kvm_init(cgs, errp)) {
+            return -1;
         }
     } else {
         ret = klass->launch_start(sev_common);
@@ -1922,6 +1948,7 @@ static int sev_common_kvm_init(ConfidentialGuestSupport *cgs, Error **errp)
         } else {
             cgs_class->memory_encryption_ops = &sev_memory_encryption_ops;
         }
+        qemu_mutex_init(&sev_guest->shared_regions_list_lock);
         QTAILQ_INIT(&sev_guest->shared_regions_list);
 
         /* Determine whether support MSR_AMD64_SEV_ES_GHCB */
@@ -2548,6 +2575,7 @@ int sev_remove_shared_regions_list(unsigned long start, unsigned long end)
     SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
     struct shared_region *pos, *next_pos;
 
+    qemu_mutex_lock(&s->shared_regions_list_lock);
     QTAILQ_FOREACH_SAFE(pos, &s->shared_regions_list, list, next_pos) {
         unsigned long l, r;
         unsigned long curr_gfn_end = pos->gfn_end;
@@ -2574,6 +2602,7 @@ int sev_remove_shared_regions_list(unsigned long start, unsigned long end)
                 pos->gfn_end = l;
                 shrd_region = g_malloc0(sizeof(*shrd_region));
                 if (!shrd_region) {
+                    qemu_mutex_unlock(&s->shared_regions_list_lock);
                     return 0;
                 }
                 shrd_region->gfn_start = r;
@@ -2586,6 +2615,7 @@ int sev_remove_shared_regions_list(unsigned long start, unsigned long end)
             break;
         }
     }
+    qemu_mutex_unlock(&s->shared_regions_list_lock);
     return 0;
 }
 
@@ -2594,16 +2624,20 @@ int sev_add_shared_regions_list(unsigned long start, unsigned long end)
     struct shared_region *shrd_region;
     struct shared_region *pos;
     SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
+    int ret = 0;
+
+    qemu_mutex_lock(&s->shared_regions_list_lock);
 
     if (QTAILQ_EMPTY(&s->shared_regions_list)) {
         shrd_region = g_malloc0(sizeof(*shrd_region));
         if (!shrd_region) {
-            return -1;
+            ret = -1;
+            goto out;
         }
         shrd_region->gfn_start = start;
         shrd_region->gfn_end = end;
         QTAILQ_INSERT_TAIL(&s->shared_regions_list, shrd_region, list);
-        return 0;
+        goto out;
     }
 
     /*
@@ -2613,7 +2647,7 @@ int sev_add_shared_regions_list(unsigned long start, unsigned long end)
     QTAILQ_FOREACH(pos, &s->shared_regions_list, list) {
         /* handle duplicate overlapping regions */
         if (start >= pos->gfn_start && end <= pos->gfn_end) {
-            return 0;
+            goto out;
         }
         if (pos->gfn_end < start) {
             continue;
@@ -2621,7 +2655,7 @@ int sev_add_shared_regions_list(unsigned long start, unsigned long end)
         /* merge consecutive guest PA(s) -- forward merge */
         if (pos->gfn_start <= start && pos->gfn_end >= start) {
             pos->gfn_end = end;
-            return 0;
+            goto out;
         }
         break;
     }
@@ -2630,7 +2664,8 @@ int sev_add_shared_regions_list(unsigned long start, unsigned long end)
      */
     shrd_region = g_malloc0(sizeof(*shrd_region));
     if (!shrd_region) {
-        return -1;
+        ret = -1;
+        goto out;
     }
     shrd_region->gfn_start = start;
     shrd_region->gfn_end = end;
@@ -2639,20 +2674,43 @@ int sev_add_shared_regions_list(unsigned long start, unsigned long end)
     } else {
         QTAILQ_INSERT_TAIL(&s->shared_regions_list, shrd_region, list);
     }
-    return 1;
+    ret = 1;
+
+out:
+    qemu_mutex_unlock(&s->shared_regions_list_lock);
+    return ret;
 }
 
 int sev_save_outgoing_shared_regions_list(QEMUFile *f, uint64_t *bytes_sent)
 {
     SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
-    struct shared_region *pos;
+    struct shared_region *pos, *regions;
+    unsigned int i, nr = 0;
 
+    /*
+     * vCPU threads mutate the list from KVM_HC_MAP_GPA_RANGE without
+     * holding the BQL, so copy it under the list lock and write the
+     * snapshot outside the lock: qemu_put_be32() can flush to the
+     * migration channel and must not stall guest hypercalls.
+     */
+    qemu_mutex_lock(&s->shared_regions_list_lock);
     QTAILQ_FOREACH(pos, &s->shared_regions_list, list) {
+        nr++;
+    }
+    regions = g_new0(struct shared_region, nr);
+    i = 0;
+    QTAILQ_FOREACH(pos, &s->shared_regions_list, list) {
+        regions[i++] = *pos;
+    }
+    qemu_mutex_unlock(&s->shared_regions_list_lock);
+
+    for (i = 0; i < nr; i++) {
         qemu_put_be32(f, SHARED_REGION_LIST_CONT);
-        qemu_put_be32(f, pos->gfn_start);
-        qemu_put_be32(f, pos->gfn_end);
+        qemu_put_be32(f, regions[i].gfn_start);
+        qemu_put_be32(f, regions[i].gfn_end);
         *bytes_sent += 12;
     }
+    g_free(regions);
 
     qemu_put_be32(f, SHARED_REGION_LIST_END);
     *bytes_sent += 4;
@@ -2663,21 +2721,47 @@ int sev_load_incoming_shared_regions_list(QEMUFile *f)
 {
     SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
     struct shared_region *shrd_region;
+    unsigned int nr_entries = 0;
     int status;
 
     status = qemu_get_be32(f);
     while (status == SHARED_REGION_LIST_CONT) {
+        if (++nr_entries > SHARED_REGION_LIST_MAX_ENTRIES) {
+            error_report("shared region list has more than %u entries",
+                         SHARED_REGION_LIST_MAX_ENTRIES);
+            return -1;
+        }
 
         shrd_region = g_malloc0(sizeof(*shrd_region));
         if (!shrd_region) {
-            return 0;
+            return -1;
         }
-        shrd_region->gfn_start = qemu_get_be32(f);
-        shrd_region->gfn_end = qemu_get_be32(f);
 
+        /*
+         * The list is guest-controlled and decides which incoming pages
+         * the destination treats as shared, so reject meaningless entries.
+         * The wire format carries 32-bit GFNs.  The list is not required
+         * to be ordered: a guest may share overlapping spans.
+         */
+        shrd_region->gfn_start = (uint32_t)qemu_get_be32(f);
+        shrd_region->gfn_end = (uint32_t)qemu_get_be32(f);
+        if (shrd_region->gfn_end <= shrd_region->gfn_start) {
+            error_report("invalid shared region [0x%lx, 0x%lx)",
+                         shrd_region->gfn_start, shrd_region->gfn_end);
+            g_free(shrd_region);
+            return -1;
+        }
+
+        qemu_mutex_lock(&s->shared_regions_list_lock);
         QTAILQ_INSERT_TAIL(&s->shared_regions_list, shrd_region, list);
+        qemu_mutex_unlock(&s->shared_regions_list_lock);
 
         status = qemu_get_be32(f);
+    }
+
+    if (status != SHARED_REGION_LIST_END) {
+        error_report("invalid shared region list terminator 0x%x", status);
+        return -1;
     }
     return 0;
 }
@@ -2686,13 +2770,18 @@ bool sev_is_gfn_in_unshared_region(unsigned long gfn)
 {
     SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
     struct shared_region *pos;
+    bool ret = true;
 
+    qemu_mutex_lock(&s->shared_regions_list_lock);
     QTAILQ_FOREACH(pos, &s->shared_regions_list, list) {
         if (gfn >= pos->gfn_start && gfn < pos->gfn_end) {
-            return false;
+            ret = false;
+            break;
         }
     }
-    return true;
+    qemu_mutex_unlock(&s->shared_regions_list_lock);
+
+    return ret;
 }
 
 static CsvBatchCmdList *
@@ -3491,6 +3580,40 @@ static int _sev_receive_start(QEMUFile *f)
     SevGuestState *s = SEV_GUEST(MACHINE(qdev_get_machine())->cgs);
 
     return sev_receive_start(s, f);
+}
+
+int sev_shared_regions_list_traversal(shared_regions_func handle_func, long *param)
+{
+    struct shared_region *pos;
+    Object *cgs = OBJECT(MACHINE(qdev_get_machine())->cgs);
+    SevGuestState *s;
+    int ret;
+
+    /*
+     * This helper is reachable from code other than the CSV3 code, so do
+     * not rely on the caller having checked the confidential guest object.
+     * A plain object_dynamic_cast() reports a wrong or missing object
+     * without aborting QEMU.
+     */
+    if (!cgs || !object_dynamic_cast(cgs, TYPE_SEV_GUEST)) {
+        error_report("%s: confidential guest object is not a SEV guest",
+                     __func__);
+        return -1;
+    }
+    s = SEV_GUEST(cgs);
+
+    qemu_mutex_lock(&s->shared_regions_list_lock);
+    QTAILQ_FOREACH(pos, &s->shared_regions_list, list) {
+        ret = handle_func(pos->gfn_start << TARGET_PAGE_BITS,
+                          (pos->gfn_end - pos->gfn_start) << TARGET_PAGE_BITS,
+                          param);
+        if (ret) {
+            qemu_mutex_unlock(&s->shared_regions_list_lock);
+            return ret;
+        }
+    }
+    qemu_mutex_unlock(&s->shared_regions_list_lock);
+    return 0;
 }
 
 struct sev_ops sev_ops = {

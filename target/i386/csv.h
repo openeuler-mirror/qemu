@@ -48,11 +48,22 @@ static bool __attribute__((unused)) is_hygon_cpu(void)
 }
 
 bool csv3_enabled(void);
+bool is_csv3_shared_memory(unsigned long offset);
 
 #else
 
 #define is_hygon_cpu() (false)
 #define csv3_enabled() (false)
+
+/*
+ * The CSV3 implementation lives in target/i386 and is only built for
+ * CONFIG_CSV.  Common code such as migration/ram.c can still refer to the
+ * helper, so provide a link-time fallback for every other target.
+ */
+static inline bool is_csv3_shared_memory(unsigned long offset)
+{
+    return false;
+}
 
 #endif
 
@@ -84,7 +95,8 @@ struct dma_map_region {
     QTAILQ_ENTRY(dma_map_region) list;
 };
 
-#define CSV3_OUTGOING_PAGE_WINDOW_SIZE (512 * TARGET_PAGE_SIZE)
+/* 256MiB dirty pages */
+#define CSV3_OUTGOING_PAGE_WINDOW_SIZE (512 * 128 * TARGET_PAGE_SIZE)
 
 struct guest_addr_entry {
     uint64_t share:    1;
@@ -106,9 +118,15 @@ struct Csv3GuestState {
     QemuMutex dma_map_regions_list_mutex;
     gchar *send_packet_hdr;
     size_t send_packet_hdr_len;
+    guchar *send_trans;
+    size_t send_trans_len;
+    guchar *recv_trans;
+    size_t recv_trans_len;
     struct guest_hva_entry *guest_hva_data;
     struct guest_addr_entry *guest_addr_data;
     size_t guest_addr_len;
+    unsigned int secure_call_count;
+    unsigned int secure_call_count_in_migration;
 
     int (*sev_send_start)(QEMUFile *f, uint64_t *bytes_sent);
     int (*sev_receive_start)(QEMUFile *f);
@@ -122,13 +140,15 @@ extern int csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops);
 extern int csv3_launch_encrypt_vmcb(void);
 void csv3_launch_finish_ex(char *host_data);
 void csv3_shared_memory_init(void);
+extern void csv3_send_finish(void);
+extern void csv3_receive_finish(void);
 
 int csv3_load_data(uint64_t gpa, uint8_t *ptr, uint64_t len, Error **errp);
 
 int csv3_shared_region_dma_map(uint64_t start, uint64_t end);
 void csv3_shared_region_dma_unmap(uint64_t start, uint64_t end);
 void csv3_shared_region_release(uint64_t gpa, uint32_t num_pages);
-void csv3_shared_region_get(uint64_t gpa, uint32_t num_pages);
+int csv3_shared_region_get(uint64_t gpa, uint32_t num_pages);
 void csv3_secure_call_convert_private_to_shared(unsigned long gpa, unsigned long size,
                                                 unsigned int smr_size);
 void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long size,
@@ -138,6 +158,9 @@ int csv3_load_incoming_context(QEMUFile *f);
 int csv3_queue_outgoing_page(uint8_t *ptr, uint32_t sz, uint64_t addr);
 int csv3_save_queued_outgoing_pages(QEMUFile *f, uint64_t *bytes_sent);
 int csv3_save_outgoing_context(QEMUFile *f, uint64_t *bytes_sent);
+int csv3_load_incoming_shared_regions_list(QEMUFile *f);
+int csv3_save_outgoing_shared_regions_list(QEMUFile *f, uint64_t *bytes_sent);
+int csv3_load_shared_memory_region(void);
 
 int csv3_set_guest_private_memory(Error **errp);
 

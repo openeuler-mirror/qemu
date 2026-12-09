@@ -31,6 +31,7 @@
 #include "hw/virtio/virtio-access.h"
 #include "sysemu/dma.h"
 #include "sysemu/runstate.h"
+#include "target/i386/csv.h"
 #include "virtio-qmp.h"
 
 #include "standard-headers/linux/virtio_ids.h"
@@ -3255,6 +3256,22 @@ virtio_load(VirtIODevice *vdev, QEMUFile *f, int version_id)
     if (!virtio_device_started(vdev, vdev->status) &&
         !virtio_vdev_has_feature(vdev, VIRTIO_F_VERSION_1)) {
         vdev->start_on_kick = true;
+    }
+
+    /*
+     * The whole incoming loadvm runs inside a single memory region
+     * transaction (see qemu_loadvm_state_main()), so memory region updates
+     * performed while loading RAM are still pending and not visible in any
+     * address space yet.  For CSV3 those are the shared memory aliases
+     * installed by csv3_load_shared_memory_region(); the virtqueues are read
+     * back below, and a ring page that is not mapped (or that only resolves
+     * to the stale private backing) reads as zero, which makes the avail/used
+     * index check fail.  Flush pending memory region updates before touching
+     * the rings.  CSV3 is the only case that installs such regions in the
+     * middle of loadvm, so keep the flush confined to it.
+     */
+    if (csv3_enabled()) {
+        memory_region_commit();
     }
 
     RCU_READ_LOCK_GUARD();

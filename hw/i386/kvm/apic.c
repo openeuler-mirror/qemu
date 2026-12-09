@@ -11,12 +11,16 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "hw/i386/apic_internal.h"
 #include "hw/pci/msi.h"
+#include "migration/migration.h"
+#include "migration/qemu-file.h"
 #include "sysemu/hw_accel.h"
 #include "sysemu/kvm.h"
 #include "kvm/kvm_i386.h"
+#include "target/i386/csv.h"
 
 static inline void kvm_apic_set_reg(struct kvm_lapic_state *kapic,
                                     int reg_id, uint32_t val)
@@ -150,6 +154,59 @@ static void kvm_apic_put(CPUState *cs, run_on_cpu_data data)
     }
 }
 
+/*
+ * Refresh the shadow LAPIC state from KVM before it is written into the
+ * migration stream.
+ *
+ * For CSV2/CSV3 guests KVM marks the vCPU state as protected, so
+ * kvm_cpu_synchronize_state() never calls kvm_arch_get_registers() and
+ * therefore never calls kvm_get_apic() either.  Unlike AMD SEV-ES, the
+ * LAPIC state of a CSV2/CSV3 guest is *not* part of the encrypted VMSA (it
+ * still lives in KVM and is migratable), so without this the shadow
+ * APICCommonState is saved as its power-on value: APIC disabled
+ * (spurious_vec = 0xff) with every LVT masked.  The destination then
+ * restores that with KVM_SET_LAPIC and drops every interrupt (LAPIC timer,
+ * IOAPIC/serial lines, ...), so the guest stays halted forever.
+ *
+ * Only Hygon CSV2/CSV3 guests take this path.  A plain x86_64 or CSV1
+ * guest saves the LAPIC state through kvm_arch_get_registers(), and on AMD
+ * hosts SEV-ES keeps it inside the encrypted VMSA, so all of them keep the
+ * original save path.
+ *
+ * For CSV2/CSV3 the LAPIC state is expected to be readable.  If KVM
+ * refuses to hand it out, the destination would be loaded with the
+ * power-on shadow state and drop every interrupt, so report the failure
+ * and fail the migration instead of continuing with state that cannot
+ * work.
+ */
+static void kvm_apic_pre_save(APICCommonState *s)
+{
+    struct kvm_lapic_state kapic;
+    int ret;
+
+    /*
+     * CSV2 and CSV3 both keep the LAPIC state in KVM, so it has to be
+     * fetched before the vCPU state is serialized.  Plain and CSV1 guests
+     * save it through kvm_arch_get_registers(), and AMD SEV-ES keeps it in
+     * the VMSA, so leave those paths untouched.
+     */
+    if (!is_hygon_cpu() || !sev_es_enabled()) {
+        return;
+    }
+
+    ret = kvm_vcpu_ioctl(CPU(s->cpu), KVM_GET_LAPIC, &kapic);
+    if (ret < 0) {
+        error_report("failed to get the LAPIC state of vCPU %d: %s",
+                     CPU(s->cpu)->cpu_index, strerror(-ret));
+        if (migrate_get_current()->to_dst_file) {
+            qemu_file_set_error(migrate_get_current()->to_dst_file, ret);
+        }
+        return;
+    }
+
+    kvm_get_apic_state(DEVICE(s), &kapic);
+}
+
 static void kvm_apic_post_load(APICCommonState *s)
 {
     run_on_cpu(CPU(s->cpu), kvm_apic_put, RUN_ON_CPU_HOST_PTR(s));
@@ -250,6 +307,7 @@ static void kvm_apic_class_init(ObjectClass *klass, void *data)
     k->set_tpr = kvm_apic_set_tpr;
     k->get_tpr = kvm_apic_get_tpr;
     k->post_load = kvm_apic_post_load;
+    k->pre_save = kvm_apic_pre_save;
     k->enable_tpr_reporting = kvm_apic_enable_tpr_reporting;
     k->vapic_base_update = kvm_apic_vapic_base_update;
     k->external_nmi = kvm_apic_external_nmi;
