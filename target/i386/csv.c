@@ -96,6 +96,7 @@ static void csv3_migration_state_notifier(Notifier *notifier, void *data)
         migration_has_failed(s)) {
         /* if migration fails, reset secure_call_count_in_migration as zero */
         csv3_guest.secure_call_count_in_migration = 0;
+        csv3_guest.migration_recv_start = 0;
     }
 }
 
@@ -175,6 +176,7 @@ csv3_init(uint32_t policy, int fd, void *state, struct sev_ops *ops)
         qemu_mutex_init(&csv3_guest.dma_map_regions_list_mutex);
         csv3_guest.sev_send_start = ops->sev_send_start;
         csv3_guest.sev_receive_start = ops->sev_receive_start;
+        csv3_guest.migration_recv_start = 0;
 
         csv3_smr_size = csv3_get_smr_size();
         migration_add_notifier(&csv3_migration_state, csv3_migration_state_notifier);
@@ -944,7 +946,7 @@ static bool csv3_convert_private_to_shared(unsigned long gpa, unsigned long size
      * that is only partially applied.  The incoming migration path
      * already holds the BQL.
      */
-    need_lock = !runstate_check(RUN_STATE_INMIGRATE);
+    need_lock = !csv3_guest.migration_recv_start;
     if (need_lock)
         bql_lock();
 
@@ -1120,7 +1122,7 @@ void csv3_secure_call_convert_shared_to_private(unsigned long gpa, unsigned long
      * the BQL held) cannot observe a partially applied
      * conversion.
      */
-    need_lock = !runstate_check(RUN_STATE_INMIGRATE);
+    need_lock = !csv3_guest.migration_recv_start;
     if (need_lock)
         bql_lock();
 
@@ -1439,7 +1441,17 @@ csv3_receive_start(QEMUFile *f)
         if (ret)
             return ret;
 
+        /*
+         * csv3_load_shared_memory_region() runs on the migration thread,
+         * which already holds the BQL: tell the conversion path not to
+         * take it again.  The flag is cleared once the first data batch
+         * has been applied (or when the incoming session is torn down),
+         * so a vCPU that runs during postcopy locks as usual.
+         */
+        csv3_guest.migration_recv_start = 1;
         ret = csv3_load_shared_memory_region();
+        if (ret)
+            csv3_guest.migration_recv_start = 0;
 
         return ret;
     } else
@@ -1558,6 +1570,8 @@ static int csv3_receive_encrypt_data(QEMUFile *f, uint8_t *ptr)
                      ret, fw_error, fw_error_to_str(fw_error));
         goto err;
     }
+
+    csv3_guest.migration_recv_start = 0;
 
 err:
     g_free(guest_addr_data);
@@ -1761,6 +1775,8 @@ void csv3_send_finish(void)
 
 void csv3_receive_finish(void)
 {
+    csv3_guest.migration_recv_start = 0;
+
     g_free(csv3_guest.recv_trans);
     csv3_guest.recv_trans = NULL;
     csv3_guest.recv_trans_len = 0;
