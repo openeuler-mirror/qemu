@@ -799,6 +799,29 @@ static int qemu_init_jfs_post_list(URMAContext *urma)
     return 0;
 }
 
+/*
+ * Pick the first priority whose SL supports the CTP tp_type.
+ * Migration traffic runs over CTP, so the jfs priority must be
+ * chosen from the device's CTP-capable priority entries instead
+ * of being hardcoded.
+ */
+static int qemu_urma_get_jetty_priority(URMAContext *ctx)
+{
+    urma_device_attr_t *dev_attr = &ctx->dev_attr;
+
+    for (int i = 0; i < URMA_MAX_PRIORITY_CNT; i++) {
+        if (dev_attr->dev_cap.priority_info[i].tp_type.bs.ctp != 0) {
+            qemu_log("Use jfs priority %d with SL %d for tp_type CTP.\n",
+                     i, dev_attr->dev_cap.priority_info[i].SL);
+            return i;
+        }
+    }
+
+    qemu_log("URMA: no available priority for tp_type CTP on device, "
+             "errno: %d\n", errno);
+    return -EINVAL;
+}
+
 static int qemu_get_random_u32(uint32_t *rand_value)
 {
     char random_char[URMA_TOKEN_LEN / CHAR_BIT];
@@ -852,6 +875,7 @@ static void qemu_urma_cleanup_context(URMAContext *ctx)
 int qemu_urma_init_context(URMAContext *ctx)
 {
     int ret;
+    int jetty_priority;
     urma_context_aggr_mode_t aggr_mode = URMA_AGGR_MODE_BALANCE;
 
     ctx->event_mode = false;
@@ -946,10 +970,14 @@ int qemu_urma_init_context(URMAContext *ctx)
         goto err;
     }
 
+    jetty_priority = qemu_urma_get_jetty_priority(ctx);
+    if (jetty_priority < 0) {
+        goto err;
+    }
     urma_jfs_cfg_t jfs_cfg = {
         .depth = ctx->dev_attr.dev_cap.max_jfs_depth,
         .trans_mode = URMA_TM_RM,
-        .priority = URMA_MAX_PRIORITY, /* Highest priority */
+        .priority = (uint8_t)jetty_priority,
         .max_sge = 1,
         .max_inline_data = 0,
         .rnr_retry = URMA_TYPICAL_RNR_RETRY,
