@@ -777,10 +777,11 @@ static void rme_set_rpv(Object *obj, const char *value, Error **errp)
 }
 
 #ifdef CONFIG_CCA_UB
-int rme_ub_iova_to_ipa(uint32_t eid, uint64_t iova, uint64_t *ipa)
+int rme_ub_iova_to_ipa(uint64_t eid, uint64_t tid, uint64_t iova, uint64_t *ipa)
 {
     struct arm_rme_ub_iova_to_ipa trans_args = {
         .eid = eid,
+        .tid = tid,
         .iova = iova,
     };
     int ret;
@@ -799,9 +800,10 @@ int rme_ub_iova_to_ipa(uint32_t eid, uint64_t iova, uint64_t *ipa)
 int rme_fixup_usi_route(struct kvm_irq_routing_entry *route, uint64_t address,
                         UBDevice *dev)
 {
-    uint16_t phys_eid = 0;
+    uint64_t phys_eid = 0;
     uint64_t ipa = 0;
     uint32_t guest_eid;
+    uint32_t tid;
     int ret;
 
     if (!object_dynamic_cast(OBJECT(dev), TYPE_VFIO_UB)) {
@@ -809,16 +811,17 @@ int rme_fixup_usi_route(struct kvm_irq_routing_entry *route, uint64_t address,
     }
 
     guest_eid = ub_dev_get_guest_eid(dev);
+    tid = ub_dev_get_token_id(dev);
 
     if (guest_eid > UB_EID_MASK) {
         return 1;
     }
 
-    if (get_vfio_ub_dev_eid(guest_eid, &phys_eid) == false) {
+    if (get_vfio_ub_dev_eid_wide(guest_eid, &phys_eid) == false) {
         return 1;
     }
 
-    ret = rme_ub_iova_to_ipa(phys_eid, address, &ipa);
+    ret = rme_ub_iova_to_ipa(phys_eid, tid, address, &ipa);
     if (ret) {
         return 1;
     }
