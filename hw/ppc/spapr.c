@@ -4796,6 +4796,8 @@ static void spapr_machine_latest_class_options(MachineClass *mc)
 static void spapr_machine_9_1_class_options(MachineClass *mc)
 {
     /* Defaults for the latest behaviour inherited from the base class */
+
+    compat_props_add(mc->compat_props, hw_compat_9_1, hw_compat_9_1_len);
 }
 
 DEFINE_SPAPR_MACHINE(9_1, "9.1", true);

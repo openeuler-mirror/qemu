@@ -41,6 +41,7 @@
 #include "hw/arm/boot.h"
 #include "hw/arm/primecell.h"
 #include "hw/arm/virt.h"
+#include "hw/acpi/ghes.h"
 #include "hw/block/flash.h"
 #include "hw/vfio/vfio-calxeda-xgmac.h"
 #include "hw/vfio/vfio-amd-xgbe.h"
@@ -890,7 +891,8 @@ static inline DeviceState *create_acpi_ged(VirtMachineState *vms)
     DeviceState *dev;
     MachineState *ms = MACHINE(vms);
     int irq = vms->irqmap[VIRT_ACPI_GED];
-    uint32_t event = ACPI_GED_PWR_DOWN_EVT | ACPI_GED_CPU_HOTPLUG_EVT;
+    uint32_t event = ACPI_GED_PWR_DOWN_EVT | ACPI_GED_CPU_HOTPLUG_EVT |
+                     ACPI_GED_ERROR_EVT;
 
     if (ms->ram_slots) {
         event |= ACPI_GED_MEM_HOTPLUG_EVT;
@@ -1280,6 +1282,21 @@ static void virt_powerdown_req(Notifier *n, void *opaque)
         /* use gpio Pin 3 for power button event */
         qemu_set_irq(qdev_get_gpio_in(gpio_key_dev, 0), 1);
     }
+}
+
+static void virt_generic_error_req(Notifier *n, void *opaque)
+{
+    uint16_t *source_id = opaque;
+
+    /* source ACPI_HEST_SRC_ID_SYNC is not notified here */
+    if (*source_id != ACPI_HEST_SRC_ID_QMP &&
+        *source_id != ACPI_HEST_SRC_ID_GPIO) {
+        return;
+    }
+
+    VirtMachineState *s = container_of(n, VirtMachineState, generic_error_notifier);
+    
+ 	acpi_send_event(s->acpi_dev, ACPI_GENERIC_ERROR);
 }
 
 static void create_gpio_keys(char *fdt, DeviceState *pl061_dev,
@@ -3136,7 +3153,10 @@ static void machvirt_init(MachineState *machine)
      /* connect powerdown request */
      vms->powerdown_notifier.notify = virt_powerdown_req;
      qemu_register_powerdown_notifier(&vms->powerdown_notifier);
-
+     /* connect generic error request */
+ 	 vms->generic_error_notifier.notify = virt_generic_error_req;
+ 	 notifier_list_add(&acpi_generic_error_notifiers,
+     &vms->generic_error_notifier);
     /* Create mmio transports, so the user can create virtio backends
      * (which will be automatically plugged in to the transports). If
      * no backend is created the transport will just sit harmlessly idle.
@@ -4858,6 +4878,7 @@ type_init(machvirt_machine_init);
 
 static void virt_machine_9_1_options(MachineClass *mc)
 {
+    compat_props_add(mc->compat_props, hw_compat_9_1, hw_compat_9_1_len);
 }
 DEFINE_VIRT_MACHINE_AS_LATEST(9, 1)
 

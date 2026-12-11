@@ -377,6 +377,8 @@ static void pc_q35_9_1_machine_options(MachineClass *m)
 {
     pc_q35_machine_options(m);
     m->alias = "q35";
+
+    compat_props_add(m->compat_props, hw_compat_9_1, hw_compat_9_1_len);
 }
 
 DEFINE_Q35_MACHINE(v9_1, "pc-q35-9.1", NULL,

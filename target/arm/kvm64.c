@@ -1627,10 +1627,12 @@ void kvm_arch_on_sigbus_vcpu(CPUState *c, int code, void *addr)
 {
     ram_addr_t ram_addr;
     hwaddr paddr;
+    AcpiGhesState *ags;
 
     assert(code == BUS_MCEERR_AR || code == BUS_MCEERR_AO);
 
-    if (acpi_ghes_present() && addr) {
+    ags = acpi_ghes_get_state();
+    if (ags && addr) {
         ram_addr = qemu_ram_addr_from_host(addr);
         if (ram_addr != RAM_ADDR_INVALID &&
             kvm_physical_memory_addr_from_host(c->kvm_state, addr, &paddr)) {
@@ -1639,19 +1641,33 @@ void kvm_arch_on_sigbus_vcpu(CPUState *c, int code, void *addr)
              * If this is a BUS_MCEERR_AR, we know we have been called
              * synchronously from the vCPU thread, so we can easily
              * synchronize the state and inject an error.
-             *
-             * TODO: we currently don't tell the guest at all about
-             * BUS_MCEERR_AO. In that case we might either be being
-             * called synchronously from the vCPU thread, or a bit
-             * later from the main thread, so doing the injection of
-             * the error would be more complicated.
              */
             if (code == BUS_MCEERR_AR) {
-                kvm_cpu_synchronize_state(c);
-                if (!acpi_ghes_record_errors(ACPI_HEST_SRC_ID_SEA, paddr)) {
+                if (!acpi_ghes_memory_errors(ags, ACPI_HEST_SRC_ID_SYNC,
+                                            paddr)) {
+                    kvm_cpu_synchronize_state(c);
                     kvm_inject_arm_sea(c);
                 } else {
-                    error_report("failed to record the error");
+                    error_report("failed to record synchronous (SEA) error");
+                    abort();
+                }
+            }
+            /*
+             * For a BUS_MCEERR_AO the signal may have been delivered to
+             * the main thread (via signalfd) or to any vCPU thread, so
+             * there is no reliable vCPU context to synchronize, and there
+             * is no guest instruction to step over either: the host
+             * kernel has already isolated the page (unmapped from stage
+             * 2) before sending the signal. Instead of injecting an
+             * exception, record the error in the asynchronous, GPIO
+             * notified error source: recording it rings the GED error
+             * event, which makes the guest APEI machinery parse the CPER
+             * and offline the poisoned page without any vCPU context.
+             */
+            if (code == BUS_MCEERR_AO && ags->use_hest_addr) {
+                if (acpi_ghes_memory_errors(ags, ACPI_HEST_SRC_ID_GPIO,
+                                            paddr)) {
+                    error_report("failed to record asynchronous (GPIO) error");
                     abort();
                 }
             }

@@ -549,6 +549,8 @@ static void pc_i440fx_9_1_machine_options(MachineClass *m)
     pc_i440fx_machine_options(m);
     m->alias = "pc";
     m->is_default = true;
+
+    compat_props_add(m->compat_props, hw_compat_9_1, hw_compat_9_1_len);
 }
 
 DEFINE_I440FX_MACHINE(v9_1, "pc-i440fx-9.1", NULL,

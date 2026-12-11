@@ -348,6 +348,7 @@ type_init(virt_machine_register_types)
 
 static void virt_machine_9_1_options(MachineClass *mc)
 {
+    compat_props_add(mc->compat_props, hw_compat_9_1, hw_compat_9_1_len);
 }
 DEFINE_VIRT_MACHINE(9, 1, true)
 
