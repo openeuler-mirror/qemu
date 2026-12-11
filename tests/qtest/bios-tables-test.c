@@ -70,6 +70,19 @@
 
 #define ACPI_REBUILD_EXPECTED_AML "TEST_ACPI_REBUILD_AML"
 
+/*
+ * A CCA realm build (--enable-cca-ub) adds the _CCA property to the UB
+ * devices in the DSDT, so its DSDT differs from a plain UB build.  Use a
+ * ".cca" prefix on the .ub variant in that case; the dot-segment fallback
+ * in load_expected_aml() strips ".cca" first, so unaffected tables still
+ * resolve to their ".ub" reference blobs.
+ */
+#ifdef CONFIG_CCA_UB
+#define UB_VARIANT_SUFFIX(suffix) ".cca.ub" suffix
+#else
+#define UB_VARIANT_SUFFIX(suffix) ".ub" suffix
+#endif
+
 #define OEM_ID             "TEST"
 #define OEM_TABLE_ID       "OEM"
 #define OEM_TEST_ARGS      "-machine x-oem-id=" OEM_ID ",x-oem-table-id=" \
@@ -1588,7 +1601,7 @@ static void test_acpi_virt_tcg_memhp(void)
 
     data.variant = ".memhp";
 #ifdef CONFIG_UB
-    data.variant = ".ub.memhp";
+    data.variant = UB_VARIANT_SUFFIX(".memhp");
 #endif
     test_acpi_one(" -machine nvdimm=on"
                   " -cpu cortex-a57"
@@ -1684,7 +1697,7 @@ static void test_acpi_virt_tcg_numamem(void)
 
     data.variant = ".numamem";
 #ifdef CONFIG_UB
-    data.variant = ".ub.numamem";
+    data.variant = UB_VARIANT_SUFFIX(".numamem");
 #endif
     test_acpi_one(" -cpu cortex-a57"
                   " -object memory-backend-ram,id=ram0,size=128M"
@@ -1714,7 +1727,7 @@ static void test_acpi_virt_tcg_pxb(void)
      */
     data.variant = ".pxb";
 #ifdef CONFIG_UB
-    data.variant = ".ub.pxb";
+    data.variant = UB_VARIANT_SUFFIX(".pxb");
 #endif
     test_acpi_one(" -device pcie-root-port,chassis=1,id=pci.1"
                   " -device virtio-scsi-pci,id=scsi0,bus=pci.1"
@@ -1785,7 +1798,7 @@ static void test_acpi_virt_tcg_acpi_hmat(void)
 
     data.variant = ".acpihmatvirt";
 #ifdef CONFIG_UB
-    data.variant = ".ub.acpihmatvirt";
+    data.variant = UB_VARIANT_SUFFIX(".acpihmatvirt");
 #endif
 
     test_acpi_one(" -machine hmat=on"
@@ -1943,7 +1956,7 @@ static void test_acpi_virt_tcg(void)
     };
 
 #ifdef CONFIG_UB
-    data.variant = ".ub";
+    data.variant = UB_VARIANT_SUFFIX("");
 #endif
 
     data.smbios_cpu_max_speed = 2900;
@@ -1967,7 +1980,7 @@ static void test_acpi_virt_tcg_topology(void)
     };
 
 #ifdef CONFIG_UB
-    data.variant = ".ub.topology";
+    data.variant = UB_VARIANT_SUFFIX(".topology");
 #endif
 
     test_acpi_one("-cpu cortex-a57 "
@@ -2053,7 +2066,7 @@ static void test_acpi_virt_viot(void)
     };
 
 #ifdef CONFIG_UB
-    data.variant = ".ub";
+    data.variant = UB_VARIANT_SUFFIX("");
 #endif
     test_acpi_one("-cpu cortex-a57 "
                   "-device virtio-iommu-pci", &data);
@@ -2189,7 +2202,7 @@ static void test_acpi_virt_oem_fields(void)
     char *args;
 
 #ifdef CONFIG_UB
-    data.variant = ".ub";
+    data.variant = UB_VARIANT_SUFFIX("");
 #endif
 
     args = test_acpi_create_args(&data, "-cpu cortex-a57 "OEM_TEST_ARGS);

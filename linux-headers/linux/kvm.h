@@ -1386,7 +1386,6 @@ struct kvm_master_dev_info
 /* Available with KVM_CAP_COUNTER_OFFSET */
 #define KVM_ARM_SET_COUNTER_OFFSET _IOW(KVMIO,  0xb5, struct kvm_arm_counter_offset)
 #define KVM_ARM_GET_REG_WRITABLE_MASKS _IOR(KVMIO,  0xb6, struct reg_mask_range)
-#define KVM_ARM_VUMMU_INIT _IOW(KVMIO, 0xb9, struct kvm_arm_vummu_init)
 
 /* ioctl for vm fd */
 #define KVM_CREATE_DEVICE	  _IOWR(KVMIO,  0xe0, struct kvm_create_device)
@@ -1901,5 +1900,8 @@ struct kvm_arm_set_vdomain {
 };
 
 #define KVM_ARM_VCPU_SET_VDOMAIN	_IOW(KVMIO, 0xd8, struct kvm_arm_set_vdomain)
+
+/* Available with KVM_CAP_ARM_RME, only for VMs with KVM_VM_TYPE_ARM_REALM */
+#define KVM_ARM_VUMMU_INIT _IOW(KVMIO, 0xd9, struct kvm_arm_vummu_init)
 
 #endif /* __LINUX_KVM_H */

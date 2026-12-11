@@ -583,7 +583,7 @@ int kvm_irqchip_remove_irqfd_notifier(KVMState *s, EventNotifier *n,
                                       qemu_irq irq);
 void kvm_irqchip_set_qemuirq_gsi(KVMState *s, qemu_irq irq, int gsi);
 void kvm_init_irq_routing(KVMState *s);
-int rme_ub_iova_to_ipa(uint32_t eid, uint64_t iova, uint64_t *ipa);
+int rme_ub_iova_to_ipa(uint64_t eid, uint64_t tid, uint64_t iova, uint64_t *ipa);
 
 bool kvm_kernel_irqchip_allowed(void);
 bool kvm_kernel_irqchip_required(void);
