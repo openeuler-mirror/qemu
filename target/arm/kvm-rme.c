@@ -563,12 +563,25 @@ static int rme_init_cpus(Error **errp)
     CPUState *cs;
     bool logged_primary_cpu = false;
 
-    /*
-     * Now that do_cpu_reset() initialized the boot PC and
-     * kvm_cpu_synchronize_post_reset() registered it, we can finalize the REC.
-     */
     CPU_FOREACH(cs) {
         ARMCPU *cpu = ARM_CPU(cs);
+        Error *local_err = NULL;
+
+        /*
+         * Realm vCPUs are not resettable (kvm_arch_cpu_check_are_resettable()
+         * returns false), so qemu_system_reset() skips
+         * cpu_synchronize_all_post_reset(). do_cpu_reset() sets the boot
+         * entry state (PC/x0 for direct kernel boot) in QEMU only; push it
+         * to KVM here so that KVM_ARM_VCPU_FINALIZE picks up the correct
+         * entry point instead of the reset-time zeroed registers. Registers
+         * are still settable by the VMM at this point.
+         */
+        ret = kvm_arch_put_registers(cs, KVM_PUT_FULL_STATE, &local_err);
+        if (ret) {
+            error_propagate_prepend(errp, local_err,
+                                    "RME: failed to sync boot registers: ");
+            return ret;
+        }
 
         ret = kvm_arm_vcpu_finalize(cs, KVM_ARM_VCPU_REC);
         if (ret) {
