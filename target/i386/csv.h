@@ -127,6 +127,7 @@ struct Csv3GuestState {
     size_t guest_addr_len;
     unsigned int secure_call_count;
     unsigned int secure_call_count_in_migration;
+    unsigned int migration_recv_start;
 
     int (*sev_send_start)(QEMUFile *f, uint64_t *bytes_sent);
     int (*sev_receive_start)(QEMUFile *f);
