@@ -113,6 +113,7 @@ bool kvm_allowed;
 bool kvm_readonly_mem_allowed;
 bool kvm_vm_attributes_allowed;
 bool kvm_msi_use_devid;
+bool csv_kvm_cpu_reset_inhibit;
 bool kvm_csv2_allowed;
 bool kvm_csv3_allowed;
 bool kvm_csv3_npt_ex_allowed;

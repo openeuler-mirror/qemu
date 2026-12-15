@@ -47,6 +47,7 @@ extern bool kvm_gsi_routing_allowed;
 extern bool kvm_gsi_direct_mapping;
 extern bool kvm_readonly_mem_allowed;
 extern bool kvm_msi_use_devid;
+extern bool csv_kvm_cpu_reset_inhibit;
 extern bool kvm_csv2_allowed;
 extern bool kvm_csv3_allowed;
 extern bool kvm_csv3_npt_ex_allowed;

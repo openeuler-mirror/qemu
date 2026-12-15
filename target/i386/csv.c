@@ -48,7 +48,6 @@ uint32_t csv3_pin_pages_count = 0;
 static unsigned long *csv3_shared_bmap = NULL;
 static unsigned int csv3_smr_size = 0;
 
-bool csv_kvm_cpu_reset_inhibit;
 uint32_t kvm_hygon_coco_ext;
 uint32_t kvm_hygon_coco_ext_inuse;
 
