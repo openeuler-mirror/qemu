@@ -69,7 +69,6 @@ static inline bool is_csv3_shared_memory(unsigned long offset)
 
 #define CSV_OUTGOING_PAGE_WINDOW_SIZE     (4094 * TARGET_PAGE_SIZE)
 
-extern bool csv_kvm_cpu_reset_inhibit;
 extern uint32_t kvm_hygon_coco_ext;
 extern uint32_t kvm_hygon_coco_ext_inuse;
 

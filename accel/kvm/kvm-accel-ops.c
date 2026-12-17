@@ -86,7 +86,8 @@ static bool kvm_cpus_are_resettable(void)
 #if defined(TARGET_ARM) || defined(TARGET_AARCH64)
     return !kvm_enabled() || kvm_arch_cpu_check_are_resettable();
 #else
-    return !kvm_enabled() || !kvm_state->guest_state_protected;
+    return !kvm_enabled() || !kvm_state->guest_state_protected ||
+           (kvm_csv2_enabled() && !csv_kvm_cpu_reset_inhibit);
 #endif
 }
 

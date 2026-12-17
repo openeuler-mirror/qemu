@@ -1889,8 +1889,10 @@ static int sev_common_kvm_init(ConfidentialGuestSupport *cgs, Error **errp)
 
     if (!sev_snp_enabled()) {
         SevGuestState *sev_guest = SEV_GUEST(sev_common);
-        /* Support CSV3 */
-        if (!ret && cmd == KVM_SEV_ES_INIT) {
+        /* Support CSV2 */
+        if (!ret && cmd == KVM_SEV_ES_INIT && is_hygon_cpu()) {
+            kvm_csv2_allowed = true;
+
             ret = csv3_init(sev_guest->policy, sev_common->sev_fd, (void *)&sev_common->state, &sev_ops);
             if (ret) {
                 error_setg(errp, "%s: failed to init csv3 context", __func__);

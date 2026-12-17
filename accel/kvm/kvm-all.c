@@ -113,6 +113,8 @@ bool kvm_allowed;
 bool kvm_readonly_mem_allowed;
 bool kvm_vm_attributes_allowed;
 bool kvm_msi_use_devid;
+bool csv_kvm_cpu_reset_inhibit;
+bool kvm_csv2_allowed;
 bool kvm_csv3_allowed;
 bool kvm_csv3_npt_ex_allowed;
 bool kvm_usi_via_irqfd_allowed;
@@ -3016,7 +3018,7 @@ void kvm_flush_coalesced_mmio_buffer(void)
 
 static void do_kvm_cpu_synchronize_state(CPUState *cpu, run_on_cpu_data arg)
 {
-    if (!cpu->vcpu_dirty && !kvm_state->guest_state_protected) {
+    if (!cpu->vcpu_dirty && (!kvm_state->guest_state_protected || kvm_csv2_enabled())) {
         Error *err = NULL;
         int ret = kvm_arch_get_registers(cpu, &err);
         if (ret) {
@@ -3036,7 +3038,7 @@ static void do_kvm_cpu_synchronize_state(CPUState *cpu, run_on_cpu_data arg)
 
 void kvm_cpu_synchronize_state(CPUState *cpu)
 {
-    if (!cpu->vcpu_dirty && !kvm_state->guest_state_protected) {
+    if (!cpu->vcpu_dirty && (!kvm_state->guest_state_protected || kvm_csv2_enabled())) {
         run_on_cpu(cpu, do_kvm_cpu_synchronize_state, RUN_ON_CPU_NULL);
     }
 }
@@ -3083,7 +3085,7 @@ static void do_kvm_cpu_synchronize_post_init(CPUState *cpu, run_on_cpu_data arg)
 
 void kvm_cpu_synchronize_post_init(CPUState *cpu)
 {
-    if (!kvm_state->guest_state_protected) {
+    if (!kvm_state->guest_state_protected || kvm_csv2_enabled()) {
         /*
          * This runs before the machine_init_done notifiers, and is the last
          * opportunity to synchronize the state of confidential guests.

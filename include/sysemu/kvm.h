@@ -47,6 +47,8 @@ extern bool kvm_gsi_routing_allowed;
 extern bool kvm_gsi_direct_mapping;
 extern bool kvm_readonly_mem_allowed;
 extern bool kvm_msi_use_devid;
+extern bool csv_kvm_cpu_reset_inhibit;
+extern bool kvm_csv2_allowed;
 extern bool kvm_csv3_allowed;
 extern bool kvm_csv3_npt_ex_allowed;
 
@@ -169,6 +171,12 @@ int rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova, uint64_t *ipa);
 #define kvm_msi_devid_required() (kvm_msi_use_devid)
 
 /**
+ * kvm_csv2_enabled:
+ * Returns: true if CSV2 feature is used for the VM.
+ */
+#define kvm_csv2_enabled() (kvm_csv2_allowed)
+
+/**
  * kvm_csv3_enabled:
  * Returns: true if CSV3 feature is used for the VM.
  */
@@ -211,6 +219,7 @@ int rme_pte_iova_to_ipa(uint64_t dev_bdf, uint64_t iova, uint64_t *ipa);
 #define kvm_gsi_direct_mapping() (false)
 #define kvm_readonly_mem_enabled() (false)
 #define kvm_msi_devid_required() (false)
+#define kvm_csv2_enabled() (false)
 #define kvm_csv3_enabled() (false)
 #define kvm_csv3_should_set_priv_mem() (false)
 extern bool virtcca_cvm_allowed;
