@@ -2179,6 +2179,14 @@ have_virtfs_proxy_helper = get_option('virtfs_proxy_helper') \
     .require(libcap_ng.found(), error_message: 'the virtfs proxy helper requires libcap-ng') \
     .allowed()
 
+if targetos == 'linux'
+  fs_9p_host_util = '9p-util-linux.c'
+elif targetos == 'darwin'
+  fs_9p_host_util = '9p-util-darwin.c'
+else
+  fs_9p_host_util = ''
+endif
+
 if get_option('block_drv_ro_whitelist') == ''
   config_host_data.set('CONFIG_BDRV_RO_WHITELIST', '')
 else
