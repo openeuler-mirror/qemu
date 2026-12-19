@@ -2708,9 +2708,9 @@ int sev_save_outgoing_shared_regions_list(QEMUFile *f, uint64_t *bytes_sent)
 
     for (i = 0; i < nr; i++) {
         qemu_put_be32(f, SHARED_REGION_LIST_CONT);
-        qemu_put_be32(f, regions[i].gfn_start);
-        qemu_put_be32(f, regions[i].gfn_end);
-        *bytes_sent += 12;
+        qemu_put_be64(f, regions[i].gfn_start);
+        qemu_put_be64(f, regions[i].gfn_end);
+        *bytes_sent += 20;
     }
     g_free(regions);
 
@@ -2742,11 +2742,11 @@ int sev_load_incoming_shared_regions_list(QEMUFile *f)
         /*
          * The list is guest-controlled and decides which incoming pages
          * the destination treats as shared, so reject meaningless entries.
-         * The wire format carries 32-bit GFNs.  The list is not required
+         * The wire format carries 64-bit GFNs.  The list is not required
          * to be ordered: a guest may share overlapping spans.
          */
-        shrd_region->gfn_start = (uint32_t)qemu_get_be32(f);
-        shrd_region->gfn_end = (uint32_t)qemu_get_be32(f);
+        shrd_region->gfn_start = qemu_get_be64(f);
+        shrd_region->gfn_end = qemu_get_be64(f);
         if (shrd_region->gfn_end <= shrd_region->gfn_start) {
             error_report("invalid shared region [0x%lx, 0x%lx)",
                          shrd_region->gfn_start, shrd_region->gfn_end);
